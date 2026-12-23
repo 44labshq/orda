@@ -100,6 +100,9 @@ func (a *App) Start(ctx context.Context) error {
 // they do not retry cleanup. Callbacks must honor their contexts.
 // When Stop observes completed shutdown, it returns the same result as Start.
 // Report that shared result from one caller, not both.
+//
+// Shutdown waits for hooks, runners and requests to end, so one that calls Stop
+// itself must not wait for it: use go app.Stop(context.Background()) there.
 func (a *App) Stop(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("fw: stop context is nil")

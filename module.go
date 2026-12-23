@@ -59,13 +59,18 @@ type Runner interface {
 // uncertain. If the component also implements Runner, fw waits for Run to return
 // before stopping its dependencies. Otherwise, Stop must return nil only after
 // all owned work has stopped.
+//
+// When startup fails, fw calls Stop on the modules it initialized, but not on
+// application services, which never ran: their Close must be enough. It never
+// calls Stop on a Finalizer.
 type Stopper interface {
 	Stop(ctx context.Context) error
 }
 
 // Finalizer is implemented by application services that must remain available
 // while all other resources stop and close, such as telemetry exporters.
-// Finalize runs after final lifecycle logs and before Close, and must honor ctx.
+// Finalize runs after final lifecycle logs and before Close, instead of a Stop
+// method, and must honor ctx.
 // Finalizers share a timeout within the overall shutdown budget. Close must
 // return promptly; it has no context and cannot be interrupted by fw.
 // Declared dependencies needed during finalization must also be Finalizers.

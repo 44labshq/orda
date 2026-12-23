@@ -3,6 +3,7 @@
 // A [Transport] owns one gRPC server. It registers the services of every module
 // that is a [Module], and leaves other modules alone. It also serves gRPC's
 // standard health service, which reports whether the application is ready.
+// Only its Check and List methods are implemented, and not Watch.
 package fwgrpc
 
 import (

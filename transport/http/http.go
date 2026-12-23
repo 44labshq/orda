@@ -53,7 +53,9 @@ type Middleware func(http.Handler) http.Handler
 //
 // Whichever server is used, every request passes through panic recovery and
 // the MaxBodyBytes limit. A panicking handler is logged with its stack and
-// answered with 500; a panicking upgrade request is aborted instead.
+// answered with 500, unless its response has already begun: then the client
+// gets what was written, with the status it was written with. A panicking
+// upgrade request is aborted instead.
 type Config struct {
 	Name       string
 	Addr       string
@@ -64,7 +66,8 @@ type Config struct {
 	// MaxBodyBytes limits request bodies. Zero means 4 MiB and a negative
 	// value means no limit. A request that declares a larger Content-Length
 	// gets 413 before any handler runs; reading past the limit fails with
-	// *http.MaxBytesError.
+	// *http.MaxBytesError. The limit is for all routes: when one of them needs
+	// more, raise it here and wrap the others in http.MaxBytesHandler.
 	MaxBodyBytes int64
 }
 
