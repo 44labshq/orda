@@ -18,6 +18,7 @@ type standIn struct {
 	display string // its name in messages, such as order-item
 	envVar  string // the variable that holds its service's address
 	files   []*projectFile
+	leftOut []string // the methods that its types lost, each with the reason
 }
 
 // clientFile returns the path of the stand-in's client in the new project.
@@ -47,14 +48,15 @@ type stubMethod struct {
 
 // newStandIn reads the module in internal/modules/<dir> and renders its
 // stand-in, whose client calls the module's service over transport, http or
-// grpc. The files' paths are relative to the new project. It fails when the
-// module has no Service interface, or one whose methods it can't read.
-func newStandIn(dir, transport string) (standIn, error) {
+// grpc. The files' paths are relative to the new project, and lacks reports
+// whether that project lacks a package. It fails when the module has no
+// Service interface, or one whose methods it can't read.
+func newStandIn(dir, transport string, lacks func(importPath string) bool) (standIn, error) {
 	m, err := readModule(dir)
 	if err != nil {
 		return standIn{}, err
 	}
-	contract, err := m.contract()
+	contract, leftOut, err := m.contract(lacks)
 	if err != nil {
 		return standIn{}, err
 	}
@@ -86,8 +88,11 @@ func newStandIn(dir, transport string) (standIn, error) {
 	}
 	data.EnvVar = envVar(data.Display, suffix)
 	for _, method := range methods {
-		if err := imports.addQualifiers(method.file, method.typ); err != nil {
-			return standIn{}, err
+		_, used := m.uses(method.file, method.typ)
+		for _, name := range used {
+			if err := imports.add(method.file, name); err != nil {
+				return standIn{}, err
+			}
 		}
 		data.Methods = append(data.Methods, m.stub(method, transportName))
 	}
@@ -104,30 +109,35 @@ func newStandIn(dir, transport string) (standIn, error) {
 	if err := checkGenerated(files); err != nil {
 		return standIn{}, err
 	}
-	return standIn{names: m.names, display: data.Display, envVar: data.EnvVar, files: files}, nil
+	return standIn{names: m.names, display: data.Display, envVar: data.EnvVar, files: files, leftOut: leftOut}, nil
 }
 
 // standInsFor reads a stand-in for each of the modules in deps, which the
-// module whose package is pkg imports. It skips, with the reason, each one
-// it can't copy, and each whose package the modules file couldn't import
-// beside the module's and fw.
-func standInsFor(deps []string, pkg, transport string) ([]standIn, []string) {
+// module whose package is pkg imports in the project at modPath. It skips each
+// one it can't copy, and each whose package the modules file couldn't import
+// beside the module's and fw. The warnings say why, and what a stand-in lacks.
+func standInsFor(deps []string, modPath, pkg, transport string) (standIns []standIn, warnings []string) {
+	lacks := func(importPath string) bool {
+		dep, _ := strings.CutPrefix(importPath, moduleImportPath(modPath, ""))
+		return underPath(importPath, modPath) && !slices.Contains(deps, dep)
+	}
 	used := map[string]bool{"fw": true, pkg: true}
-	var standIns []standIn
-	var skipped []string
 	for _, dep := range deps {
-		s, err := newStandIn(dep, transport)
+		s, err := newStandIn(dep, transport, lacks)
 		if err == nil && used[s.Package] {
 			err = fmt.Errorf("the modules file already imports a package named %s", s.Package)
 		}
 		if err != nil {
-			skipped = append(skipped, fmt.Sprintf("no stand-in for %s: %v", dep, err))
+			warnings = append(warnings, fmt.Sprintf("no stand-in for %s: %v", dep, err))
 			continue
 		}
 		used[s.Package] = true
 		standIns = append(standIns, s)
+		for _, method := range s.leftOut {
+			warnings = append(warnings, fmt.Sprintf("the stand-in for %s has no %s", dep, method))
+		}
 	}
-	return standIns, skipped
+	return standIns, warnings
 }
 
 // envVar returns the variable that holds the address of the service of the

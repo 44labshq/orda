@@ -18,8 +18,13 @@ import (
 // moduleSource is the code of a module in internal/modules.
 type moduleSource struct {
 	names
-	files []*projectFile      // its package's files, apart from its tests
-	types map[string]typeDecl // the types they declare, by name
+	files []*projectFile // its package's files, apart from its tests
+
+	// What they declare by name, with a method as Tier.Discount. The first
+	// declaration counts, since files for other platforms can repeat it.
+	decls   map[string]declaration
+	types   map[string]typeDecl // the types among them
+	members map[string][]string // the methods and constants of each type
 }
 
 // projectFile is a file of a project, in memory: one that fw read, or one
@@ -38,6 +43,38 @@ type projectFile struct {
 type typeDecl struct {
 	file *projectFile
 	spec *ast.TypeSpec
+}
+
+// declaration is the declaration of one or more names, and the file it's in.
+type declaration struct {
+	file *projectFile
+	decl ast.Decl
+	spec ast.Spec // the one in decl, or nil for a function or method
+}
+
+// node returns the syntax that has the whole declaration. A constant whose
+// value comes from its place in a group needs the group.
+func (d declaration) node() ast.Node {
+	general, ok := d.decl.(*ast.GenDecl)
+	if !ok {
+		return d.decl
+	}
+	if general.Tok == token.CONST && len(general.Specs) > 1 && slices.ContainsFunc(general.Specs, usesPlace) {
+		return general
+	}
+	return d.spec
+}
+
+// usesPlace reports whether a constant uses iota, or repeats the value before
+// it.
+func usesPlace(spec ast.Spec) bool {
+	uses := len(spec.(*ast.ValueSpec).Values) == 0
+	ast.Inspect(spec, func(node ast.Node) bool {
+		ident, ok := node.(*ast.Ident)
+		uses = uses || ok && ident.Name == "iota"
+		return !uses
+	})
+	return uses
 }
 
 // existingModule finds the module that input names and reads it. Input is
@@ -97,27 +134,62 @@ func readModule(dir string) (*moduleSource, error) {
 		return nil, fmt.Errorf("module %s has no Go files", path)
 	}
 	pkg := files[0].syntax.Name.Name
-	m := &moduleSource{types: map[string]typeDecl{}}
+	m := &moduleSource{decls: map[string]declaration{}, types: map[string]typeDecl{}, members: map[string][]string{}}
 	for _, file := range files {
-		if file.syntax.Name.Name != pkg {
-			continue
+		if file.syntax.Name.Name == pkg {
+			m.files = append(m.files, file)
 		}
-		m.files = append(m.files, file)
-		for _, decl := range file.syntax.Decls {
-			general, ok := decl.(*ast.GenDecl)
-			if !ok || general.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range general.Specs {
-				typeSpec := spec.(*ast.TypeSpec)
-				if _, ok := m.types[typeSpec.Name.Name]; !ok {
-					m.types[typeSpec.Name.Name] = typeDecl{file: file, spec: typeSpec}
+	}
+	for file, decl := range m.declarations() {
+		m.declare(file, decl)
+	}
+	m.names = moduleNames(dir, pkg, m.createdType())
+	return m, nil
+}
+
+// declare records what decl, in file, declares.
+func (m *moduleSource) declare(file *projectFile, decl ast.Decl) {
+	// typ is the type that name belongs to, if any.
+	add := func(name, typ string, spec ast.Spec) {
+		if _, ok := m.decls[name]; ok || name == "_" || name == "init" {
+			return
+		}
+		m.decls[name] = declaration{file: file, decl: decl, spec: spec}
+		if typ != "" {
+			m.members[typ] = append(m.members[typ], name)
+		}
+	}
+	switch decl := decl.(type) {
+	case *ast.FuncDecl:
+		name, receiver := decl.Name.Name, ""
+		if decl.Recv.NumFields() > 0 {
+			receiver = typeName(decl.Recv.List[0].Type)
+			name = receiver + "." + name
+		}
+		add(name, receiver, nil)
+	case *ast.GenDecl:
+		var typ string
+		for _, spec := range decl.Specs {
+			switch spec := spec.(type) {
+			case *ast.TypeSpec:
+				add(spec.Name.Name, "", spec)
+				if _, ok := m.types[spec.Name.Name]; !ok {
+					m.types[spec.Name.Name] = typeDecl{file: file, spec: spec}
+				}
+			case *ast.ValueSpec:
+				// A constant without a value repeats the type before it.
+				if decl.Tok == token.CONST && len(spec.Values) > 0 {
+					typ = typeName(spec.Type)
+					if call, ok := spec.Values[0].(*ast.CallExpr); ok && spec.Type == nil {
+						typ = typeName(call.Fun)
+					}
+				}
+				for _, name := range spec.Names {
+					add(name.Name, typ, spec)
 				}
 			}
 		}
 	}
-	m.names = moduleNames(dir, pkg, m.createdType())
-	return m, nil
 }
 
 // interfaceNamed returns the interface that the module's package declares as
@@ -135,9 +207,21 @@ func (m *moduleSource) interfaceNamed(name string) (*ast.InterfaceType, bool) {
 // declares, each with its file.
 func (m *moduleSource) functions() iter.Seq2[*projectFile, *ast.FuncDecl] {
 	return func(yield func(*projectFile, *ast.FuncDecl) bool) {
+		for file, decl := range m.declarations() {
+			if function, ok := decl.(*ast.FuncDecl); ok && !yield(file, function) {
+				return
+			}
+		}
+	}
+}
+
+// declarations yields the declarations in the module's package, each with its
+// file.
+func (m *moduleSource) declarations() iter.Seq2[*projectFile, ast.Decl] {
+	return func(yield func(*projectFile, ast.Decl) bool) {
 		for _, file := range m.files {
 			for _, decl := range file.syntax.Decls {
-				if function, ok := decl.(*ast.FuncDecl); ok && !yield(file, function) {
+				if !yield(file, decl) {
 					return
 				}
 			}

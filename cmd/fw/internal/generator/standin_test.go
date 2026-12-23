@@ -12,7 +12,8 @@ import (
 // generated one doesn't: an embedded interface, unnamed, variadic and named
 // parameters, parameters named like what a stub uses, named results,
 // methods without an error result, a generic type, a type from another
-// package under two names, and errors made both ways.
+// package under two names, errors made in each way, and types with methods,
+// constants, and what those need.
 var billingModule = map[string]string{
 	"billing.go": `package billing
 
@@ -39,6 +40,36 @@ type (
 	Status string
 )
 
+const (
+	// StatusOpen is that of an account in use.
+	StatusOpen   Status = "open"
+	StatusClosed Status = "closed" // for good
+)
+
+var chargeable = map[Status]bool{StatusOpen: true}
+
+// Chargeable reports whether an account can be charged.
+func (s Status) Chargeable() bool { return chargeable[s] }
+
+// Level is how far an account is trusted.
+type Level int
+
+// The levels start at 1.
+const (
+	LevelNew Level = iota + 1
+	LevelTrusted
+)
+
+const keySize = 4
+
+// LimitError says which limit a charge is over.
+type LimitError struct{ Limit Limit }
+
+// Error returns the limit in units.
+func (e *LimitError) Error() string { return "over " + units(e.Limit.Max) }
+
+func units(cents Money) string { return fmt.Sprintf("%d.%02d", cents/100, cents%100) }
+
 // Page is one page of results.
 type Page[T any] struct {
 	Items []T
@@ -53,8 +84,8 @@ type Reader interface {
 var (
 	// ErrClosed reports a closed account.
 	ErrClosed = errors.New("account closed")
-	// ErrLimit reports a spend over the limit.
-	ErrLimit = fmt.Errorf("over the limit: %w", ErrClosed)
+	// ErrFrozen reports an account that can't be used.
+	ErrFrozen = fmt.Errorf("account frozen: %w", errInternal)
 
 	errInternal  = errors.New("internal")
 	defaultLimit = Limit{Max: 100}
@@ -70,7 +101,8 @@ type Service interface {
 	Notify(ctx context.Context, errors []string, fmt string) error
 	Touch(c context.Context) error
 	Count() int
-	Archive(context.Context, [4]byte) struct{ OK bool }
+	Archive(context.Context, [keySize]byte) struct{ OK bool }
+	Trust(ctx context.Context, id string) (Level, error)
 	History(ctx context.Context) (Page[Account], error)
 }
 
@@ -95,6 +127,9 @@ type Account struct {
 `,
 }
 
+// lacksNothing is for a new project that has every package.
+func lacksNothing(string) bool { return false }
+
 func TestStandInCopiesTheContract(t *testing.T) {
 	startProject(t, "order-item")
 	for _, tt := range []struct{ transport, envVar, client string }{
@@ -102,7 +137,7 @@ func TestStandInCopiesTheContract(t *testing.T) {
 		{"grpc", "ORDER_ITEM_ADDR", `credentials.NewClientTLSFromCert(nil, "")`},
 	} {
 		t.Run(tt.transport, func(t *testing.T) {
-			standIn, err := newStandIn("orderitem", tt.transport)
+			standIn, err := newStandIn("orderitem", tt.transport, lacksNothing)
 			if err != nil {
 				t.Fatalf("newStandIn() error = %v", err)
 			}
@@ -228,14 +263,26 @@ replace github.com/charlesonunze/fw => `+root+"\n")
 			}
 			for _, dep := range []struct{ dir, call, extra string }{
 				{"user", `_, err = service.GetByID(t.Context(), "1")`, ""},
-				{"billing", `_, _, err = service.Status(t.Context(), "1")`, `defer func() {
+				{"billing", `_, _, err = service.Status(t.Context(), "1")`, `if !StatusOpen.Chargeable() || StatusClosed.Chargeable() {
+		t.Error("the copy of Chargeable is wrong")
+	}
+	if LevelTrusted != 2 {
+		t.Errorf("LevelTrusted = %d", LevelTrusted)
+	}
+	if got := (&LimitError{Limit: Limit{Max: 250}}).Error(); got != "over 2.50" {
+		t.Errorf("Error() = %q", got)
+	}
+	if !errors.Is(ErrFrozen, errInternal) {
+		t.Errorf("ErrFrozen = %v", ErrFrozen)
+	}
+	defer func() {
 		if recover() == nil {
 			t.Error("Count() didn't panic")
 		}
 	}()
 	service.Count()`},
 			} {
-				standIn, err := newStandIn(dep.dir, transport)
+				standIn, err := newStandIn(dep.dir, transport, lacksNothing)
 				if err != nil {
 					t.Fatalf("newStandIn(%s) error = %v", dep.dir, err)
 				}
@@ -270,10 +317,19 @@ replace github.com/charlesonunze/fw => `+root+"\n")
 				"func (c *client) Statement(ctx context.Context, id string) (lines map[string]Money, total Money, err error) {",
 				"return \"\", *new(time.Time), fmt.Errorf(",
 				"return Page[Account]{}, fmt.Errorf(",
-				"func (c *client) Archive(context.Context, [4]byte) struct{ OK bool } {\n\tpanic(fmt.Errorf(",
+				"func (c *client) Archive(context.Context, [keySize]byte) struct{ OK bool } {\n\tpanic(fmt.Errorf(",
 			} {
 				if !strings.Contains(string(client), want) {
 					t.Errorf("billing_client.go missing %q:\n%s", want, client)
+				}
+			}
+			service, err := os.ReadFile(filepath.Join(workspace, "internal", "modules", "billing", "billing_service.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, unwanted := range []string{"ledger", "NewService", "defaultLimit"} {
+				if strings.Contains(string(service), unwanted) {
+					t.Errorf("billing_service.go copies %s:\n%s", unwanted, service)
 				}
 			}
 		})
@@ -295,6 +351,11 @@ func TestNewStandInRejectsWhatItCantCopy(t *testing.T) {
 			"would declare client twice",
 		},
 		{
+			"method without a receiver",
+			"package ledger\n\nfunc () Total() int { return 0 }\n",
+			"it has no Service interface",
+		},
+		{
 			"unclear import",
 			"package ledger\n\nimport (\n\t\"example.com/yaml-a\"\n\t\"example.com/yaml-b\"\n)\n\ntype Service interface{ Get() yaml.Node }\n",
 			"ledger.go uses yaml, but fw can't tell which import that is",
@@ -303,10 +364,79 @@ func TestNewStandInRejectsWhatItCantCopy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			writeFixture(t, filepath.Join("internal", "modules", "ledger", "ledger.go"), tt.source)
-			if _, err := newStandIn("ledger", "http"); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if _, err := newStandIn("ledger", "http", lacksNothing); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("newStandIn() error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestStandInsFitTheNewProject decouples a module whose dependency's contract
+// uses another dependency, and has methods that need more than the new
+// project gets.
+func TestStandInsFitTheNewProject(t *testing.T) {
+	startProject(t, "user", "order")
+	writeFixture(t, filepath.Join("internal", "modules", "basket", "basket.go"), `package basket
+
+import (
+	_ "embed"
+
+	"example.com/app/internal/audit"
+	"example.com/app/internal/modules/user"
+)
+
+type Service interface{ Get(id string) (*Basket, error) }
+
+type Basket struct {
+	Owner *user.User
+	Kind  Kind
+}
+
+func (b *Basket) Audit() { audit.Log(b.Owner.ID) }
+
+func (b *Basket) toRecord() audit.Record { return audit.Record{} }
+
+func (b *Basket) OwnerID() string { return b.Owner.ID }
+
+type Kind string
+
+//go:embed kinds.txt
+var kinds string
+
+func (k Kind) Valid() bool { return kinds == string(k) }
+`)
+	writeFixture(t, filepath.Join("internal", "modules", "order", "order_basket.go"), `package order
+
+import (
+	"example.com/app/internal/modules/basket"
+	"example.com/app/internal/modules/user"
+)
+
+func owner(b *basket.Basket) *user.User { return b.Owner }
+`)
+	var summary bytes.Buffer
+	if err := DecoupleModule(&summary, "order", "example.com/app", DecoupleConfig{ModulePath: "example.com/order-service", Output: "output", Port: ":8081", Transport: "http", Router: routerChi}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"  warn   the stand-in for basket has no Basket.Audit: it uses example.com/app/internal/audit\n",
+		"  warn   the stand-in for basket has no Kind.Valid: it uses kinds, which has no initial value\n",
+	} {
+		if !strings.Contains(summary.String(), want) {
+			t.Errorf("summary missing %q:\n%s", want, summary.String())
+		}
+	}
+	if warnings := strings.Count(summary.String(), "warn"); warnings != 2 {
+		t.Errorf("summary has %d warnings, want 2:\n%s", warnings, summary.String())
+	}
+	content, err := os.ReadFile(filepath.Join("output", "internal", "modules", "basket", "basket_service.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\"example.com/order-service/internal/modules/user\"", "func (b *Basket) OwnerID() string"} {
+		if !strings.Contains(string(content), want) {
+			t.Errorf("basket_service.go missing %q:\n%s", want, content)
+		}
 	}
 }
 

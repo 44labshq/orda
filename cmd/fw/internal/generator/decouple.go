@@ -65,7 +65,7 @@ type decoupledProject struct {
 	assets    []string       // the paths of its other files
 	protos    []*projectFile // its proto files, with their go_package moved
 	standIns  []standIn      // for the modules it imports
-	skipped   []string       // why the others of those have none
+	warnings  []string       // about those with none, or with less than the module
 	generated []*projectFile // cmd/main.go and the modules file
 }
 
@@ -119,7 +119,14 @@ func (p *decoupledProject) plan() error {
 		return err
 	}
 	p.assets = assets
-	p.standIns, p.skipped = standInsFor(deps, p.module.Package, p.Transport)
+	p.standIns, p.warnings = standInsFor(deps, p.source, p.module.Package, p.Transport)
+	for _, s := range p.standIns {
+		for i, file := range s.files {
+			if s.files[i], err = p.moveImports(file); err != nil {
+				return err
+			}
+		}
+	}
 	for _, file := range files {
 		moved, err := p.moveImports(file)
 		if err != nil {
@@ -185,8 +192,8 @@ func (p *decoupledProject) write(w io.Writer) (err error) {
 		}
 		fmt.Fprintf(w, "  copy   %s\n", proto.path)
 	}
-	for _, reason := range p.skipped {
-		fmt.Fprintf(w, "  warn   %s\n", reason)
+	for _, warning := range p.warnings {
+		fmt.Fprintf(w, "  warn   %s\n", warning)
 	}
 	for _, s := range p.standIns {
 		if err := createFiles(w, p.Output, s.files...); err != nil {
@@ -228,7 +235,7 @@ func (p *decoupledProject) report(w io.Writer) {
 	if len(missing) > 0 {
 		fmt.Fprintln(w, "  warn   copied Go files use what the stand-ins don't declare:")
 		p.printLines(w, missing)
-		fmt.Fprintln(w, "         A stand-in copies only Service, the types it mentions and the exported errors.")
+		fmt.Fprintln(w, "         A stand-in copies only Service and the exported errors, with what they use.")
 		fmt.Fprintln(w)
 	}
 
