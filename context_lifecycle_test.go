@@ -102,34 +102,49 @@ func TestRunnerErrorWhileStoppingIsReported(t *testing.T) {
 	}
 }
 
-func TestStopDuringStartupCancelsModuleInit(t *testing.T) {
-	recorder := &eventRecorder{}
-	initStarted := make(chan struct{})
-	module := &fakeModule{name: "todo", recorder: recorder, init: func(ctx context.Context, _ *Deps) error {
-		close(initStarted)
-		<-ctx.Done()
-		recorder.add("init cancelled module todo")
-		return ctx.Err()
-	}}
-	app := New(Config{Logger: discardLogger()})
-	app.RegisterModules(module)
+func TestShutdownDuringStartupIsNotAnError(t *testing.T) {
+	for _, hook := range []string{"init", "prepare"} {
+		for _, trigger := range []string{"context", "stop"} {
+			t.Run(hook+" "+trigger, func(t *testing.T) {
+				recorder := &eventRecorder{}
+				started := make(chan struct{})
+				waitForShutdown := func(ctx context.Context) error {
+					close(started)
+					<-ctx.Done()
+					recorder.add("cancelled")
+					return ctx.Err()
+				}
+				module := &fakeModule{name: "todo", recorder: recorder}
+				transport := &fakeTransport{name: "http"}
+				if hook == "init" {
+					module.init = func(ctx context.Context, _ *Deps) error { return waitForShutdown(ctx) }
+				} else {
+					transport.prepare = func(ctx context.Context, _ TransportDeps) error { return waitForShutdown(ctx) }
+				}
+				app := New(Config{Logger: discardLogger(), Transports: []Transport{transport}})
+				app.RegisterModules(module)
 
-	startDone := make(chan error, 1)
-	go func() { startDone <- app.Start(context.Background()) }()
-	waitForSignal(t, initStarted, "module initialization")
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				startDone := make(chan error, 1)
+				go func() { startDone <- app.Start(ctx) }()
+				waitForSignal(t, started, hook)
+				if trigger == "context" {
+					cancel()
+				}
+				if err := app.Stop(t.Context()); err != nil {
+					t.Errorf("Stop() error = %v", err)
+				}
+				if err := <-startDone; err != nil {
+					t.Errorf("Start() error = %v", err)
+				}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := app.Stop(ctx); err != nil {
-		t.Fatalf("Stop() error = %v", err)
+				events := recorder.snapshot()
+				assertBefore(t, events, "cancelled", "stop module todo")
+				assertBefore(t, events, "stop module todo", "close module todo")
+			})
+		}
 	}
-	if err := <-startDone; err != nil {
-		t.Fatalf("Start() error = %v, want graceful startup cancellation", err)
-	}
-
-	events := recorder.snapshot()
-	assertBefore(t, events, "init cancelled module todo", "stop module todo")
-	assertBefore(t, events, "stop module todo", "close module todo")
 }
 
 // A hook that ignores a shutdown still finishes, but the next step of startup

@@ -63,10 +63,7 @@ func (a *App) Start(ctx context.Context) error {
 	}
 
 	if err := a.initModules(runtimeCtx); err != nil {
-		if trigger, ok := a.pendingShutdown(ctx); ok && cancellationError(runtimeCtx, err) {
-			return a.shutdownStartup(trigger, nil, nil)
-		}
-		return a.shutdownStartup(shutdownTrigger{cause: err}, err, nil)
+		return a.endStartup(ctx, runtimeCtx, err, nil)
 	}
 	if trigger, ok := a.pendingShutdown(ctx); ok {
 		return a.shutdownStartup(trigger, nil, nil)
@@ -74,7 +71,7 @@ func (a *App) Start(ctx context.Context) error {
 
 	transports, err := a.prepareTransports(runtimeCtx)
 	if err != nil {
-		return a.shutdownStartup(shutdownTrigger{cause: err}, err, transports)
+		return a.endStartup(ctx, runtimeCtx, err, transports)
 	}
 	if trigger, ok := a.pendingShutdown(ctx); ok {
 		return a.shutdownStartup(trigger, nil, transports)
@@ -195,6 +192,18 @@ func (a *App) waitForShutdown(parent context.Context, failures <-chan error) shu
 	}
 	trigger, _ := a.pendingShutdown(parent)
 	return trigger
+}
+
+// endStartup shuts down after Init or Prepare returned err. A hook that only
+// reports that a shutdown interrupted it hasn't failed.
+func (a *App) endStartup(parent, runtimeCtx context.Context, err error, transports []Transport) error {
+	trigger, ok := a.pendingShutdown(parent)
+	if !ok {
+		trigger.cause = err
+	} else if cancellationError(runtimeCtx, err) {
+		err = nil
+	}
+	return a.shutdownStartup(trigger, err, transports)
 }
 
 // shutdownStartup ends a startup that failed or was interrupted. Runners have
