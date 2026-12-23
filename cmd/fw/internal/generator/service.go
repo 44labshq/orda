@@ -71,7 +71,7 @@ type Service interface {
 
 type service struct{}
 
-// New creates a {{ .Kebab }} service.
+// New creates the {{ .Kebab }} service.
 func New() Service {
 	return &service{}
 }

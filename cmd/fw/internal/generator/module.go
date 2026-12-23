@@ -567,7 +567,7 @@ type Module struct {
 	logger  *slog.Logger
 }
 
-// New creates a {{ .Kebab }} module.
+// New creates the {{ .Kebab }} module.
 func New() *Module {
 	return &Module{}
 }

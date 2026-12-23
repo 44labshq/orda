@@ -348,7 +348,7 @@ type Module struct {
 	service Service
 }
 
-// New creates a {{ .Display }} module.
+// New creates the {{ .Display }} module.
 func New() *Module {
 	return &Module{}
 }
