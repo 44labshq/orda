@@ -2,6 +2,7 @@ package fwhttp
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -166,6 +167,37 @@ func TestPreparePreservesCustomServerSettings(t *testing.T) {
 	if server.ReadHeaderTimeout != time.Second || server.IdleTimeout != time.Minute ||
 		server.ReadTimeout != 0 || server.ErrorLog != nil {
 		t.Fatalf("custom server settings changed: %+v", server)
+	}
+}
+
+func TestServerWithACertificateServesHTTPS(t *testing.T) {
+	example := httptest.NewTLSServer(nil) // has a certificate, and a client that trusts it
+	t.Cleanup(example.Close)
+	certificate := func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &example.TLS.Certificates[0], nil }
+	for _, tt := range []struct {
+		name   string
+		config *tls.Config
+		scheme string
+	}{
+		{"certificate", &tls.Config{Certificates: example.TLS.Certificates}, "https"},
+		{"certificate function", &tls.Config{GetCertificate: certificate}, "https"},
+		{"no certificate", &tls.Config{NextProtos: []string{"h2"}}, "http"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			router := newTestRouter()
+			router.Get("/", func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, r.TLS != nil) })
+			transport := New(router, Config{Addr: "127.0.0.1:0", Server: &http.Server{TLSConfig: tt.config}})
+			serve(t, transport, testDeps())
+
+			response, err := example.Client().Get(tt.scheme + "://" + transport.Addr().String())
+			if err != nil {
+				t.Fatalf("%s request error = %v", tt.scheme, err)
+			}
+			defer response.Body.Close()
+			if body, _ := io.ReadAll(response.Body); string(body) != fmt.Sprint(tt.scheme == "https") {
+				t.Fatalf("the handler saw a TLS request = %s", body)
+			}
+		})
 	}
 }
 

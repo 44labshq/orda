@@ -11,6 +11,7 @@ package fwhttp
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -47,7 +48,8 @@ type Middleware func(http.Handler) http.Handler
 // http.NewResponseController(w).SetReadDeadline(time.Time{}).
 //
 // When Server is provided, the transport owns its lifecycle, sets its Addr and
-// Handler, and leaves all other settings unchanged.
+// Handler, and leaves all other settings unchanged. It serves HTTPS if
+// Server.TLSConfig has a certificate, and plain HTTP otherwise.
 //
 // Whichever server is used, every request passes through panic recovery and
 // the MaxBodyBytes limit. A panicking handler is logged with its stack and
@@ -180,7 +182,14 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 	return nil
 }
 
-// Run serves HTTP until Stop is called or the server fails.
+// hasCertificate reports whether config is meant for serving TLS. One without
+// a certificate may come from http2.ConfigureServer, which also sets it on
+// servers that don't use TLS.
+func hasCertificate(config *tls.Config) bool {
+	return config != nil && (len(config.Certificates) > 0 || config.GetCertificate != nil || config.GetConfigForClient != nil)
+}
+
+// Run serves HTTP or HTTPS until Stop is called or the server fails.
 func (t *Transport) Run(context.Context) error {
 	t.mu.Lock()
 	server, listener, logger := t.server, t.listener, t.logger
@@ -191,7 +200,12 @@ func (t *Transport) Run(context.Context) error {
 	}
 
 	logger.Info("starting http server", "transport", t.Name(), "addr", listener.Addr().String())
-	err := server.Serve(listener)
+	var err error
+	if hasCertificate(server.TLSConfig) {
+		err = server.ServeTLS(listener, "", "")
+	} else {
+		err = server.Serve(listener)
+	}
 	if t.stopping.Load() || errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 		return nil
 	}
