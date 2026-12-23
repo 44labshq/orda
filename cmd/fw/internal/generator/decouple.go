@@ -57,9 +57,8 @@ func DecoupleModule(w io.Writer, name, modPath string, cfg DecoupleConfig) error
 // paths are relative to Output.
 type decoupledProject struct {
 	DecoupleConfig
-	source    string // the module path of the project that has the module
-	module    names
-	goVersion string
+	source string // the module path of the project that has the module
+	module names
 
 	copied    []*projectFile // the module's Go files, with their imports moved
 	assets    []string       // the paths of its other files
@@ -67,6 +66,7 @@ type decoupledProject struct {
 	standIns  []standIn      // for the modules it imports
 	warnings  []string       // about those with none, or with less than the module
 	generated []*projectFile // cmd/main.go and the modules file
+	goMod     *projectFile
 }
 
 // resolve finds the module that name refers to, and fills in the router and
@@ -137,7 +137,7 @@ func (p *decoupledProject) plan() error {
 	if p.protos, err = moduleProtos(p.module.Dir, p.source, p.ModulePath); err != nil {
 		return fmt.Errorf("find the module's proto files: %w", err)
 	}
-	if p.goVersion, err = readGoVersion("go.mod"); err != nil {
+	if p.goMod, err = decoupledGoMod(p.Output, p.ModulePath); err != nil {
 		return err
 	}
 
@@ -211,7 +211,12 @@ func (p *decoupledProject) write(w io.Writer) (err error) {
 			return err
 		}
 	}
-	if err := createFiles(w, p.Output, newGoMod(p.ModulePath, p.goVersion)); err != nil {
+	if err := createFiles(w, p.Output, p.goMod); err != nil {
+		return err
+	}
+	if err := copyFile("go.sum", p.Output); err == nil {
+		fmt.Fprintf(w, "  copy   go.sum\n")
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	if err := requireFW(w, p.Output, p.Router, p.LocalFW); err != nil {
@@ -252,7 +257,11 @@ func (p *decoupledProject) report(w io.Writer) {
 	if len(missing) > 0 {
 		steps = append(steps, "Add what the lines listed above use to the stand-ins, or change those lines.")
 	}
-	steps = append(steps, fmt.Sprintf("cd %s && go mod tidy && go build ./...", p.Output))
+	build := fmt.Sprintf("cd %s && go mod tidy && go build ./...", p.Output)
+	if inWorkspace() {
+		build = fmt.Sprintf("go work use %s && %s", p.Output, build)
+	}
+	steps = append(steps, build)
 	fmt.Fprintf(w, "Next steps:\n\n")
 	for i, step := range steps {
 		fmt.Fprintf(w, "  %d. %s\n", i+1, step)

@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"os/exec"
@@ -87,8 +88,22 @@ func TestNewProjectCompilesAndServesNativeRoutes(t *testing.T) {
 			t.Chdir(workspace)
 
 			project := router + "-app"
-			if err := NewProject(io.Discard, project, "example.com/"+project, router, root); err != nil {
+			inWorkspace := router == routerChi
+			if inWorkspace {
+				t.Setenv("GOWORK", "")
+				writeFixture(t, "go.work", "go 1.26.10\n")
+			}
+			var summary bytes.Buffer
+			if err := NewProject(&summary, project, "example.com/"+project, router, root); err != nil {
 				t.Fatalf("NewProject() error = %v", err)
+			}
+			if got := strings.Contains(summary.String(), "  go work use "+project+"\n  cd "+project+"\n"); got != inWorkspace {
+				t.Errorf("NewProject() says to run go work use = %t, want %t:\n%s", got, inWorkspace, summary.String())
+			}
+			if inWorkspace {
+				if err := runGo(".", "work", "use", project); err != nil {
+					t.Fatal(err)
+				}
 			}
 			assertPortableLocalReplacements(t, project, router, root)
 			modules, err := os.ReadFile(filepath.Join(project, modulesFile))

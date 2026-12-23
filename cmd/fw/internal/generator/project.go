@@ -84,7 +84,11 @@ func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err 
 	}
 
 	fmt.Fprintf(w, "\nProject %q created successfully!\n", name)
-	fmt.Fprintf(w, "\n  cd %s\n  fw gen module <name>\n  fw gen service <name>\n  fw dev\n\n", name)
+	fmt.Fprintf(w, "\n")
+	if inWorkspace() {
+		fmt.Fprintf(w, "  go work use %s\n", name)
+	}
+	fmt.Fprintf(w, "  cd %s\n  fw gen module <name>\n  fw gen service <name>\n  fw dev\n\n", name)
 
 	return nil
 }
