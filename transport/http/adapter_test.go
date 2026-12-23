@@ -2,6 +2,8 @@ package fwhttp
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -40,6 +42,30 @@ func TestIncompatibleModuleFailsBeforeRegisteringRoutes(t *testing.T) {
 	listener.Close()
 	if err := transport.Stop(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type conflictingModule struct{ testModule }
+
+func (*conflictingModule) Name() fw.ModuleName        { return "account" }
+func (*conflictingModule) RegisterRoutes(*testRouter) { panic("/users is already registered") }
+
+func TestPanicOfTheRouterNamesTheModule(t *testing.T) {
+	logs := &recordingLogger{}
+	app := fw.New(fw.Config{
+		Logger:     slog.New(logs),
+		Transports: []fw.Transport{New(newTestRouter(), Config{Addr: "127.0.0.1:0"})},
+	})
+	if err := app.RegisterModules(&testModule{}, &conflictingModule{}); err != nil {
+		t.Fatal(err)
+	}
+	err := app.Start(t.Context())
+	if err == nil || !strings.Contains(err.Error(), `module "account": register routes: /users is already registered`) {
+		t.Fatalf("Start() error = %v, want one that names the module and the route", err)
+	}
+	entries := logs.find("recovered panic")
+	if len(entries) != 1 || !strings.Contains(fmt.Sprint(entries[0].args["stack"]), "conflictingModule).RegisterRoutes") {
+		t.Fatalf("recovered panic logs = %+v, want the stack of RegisterRoutes", entries)
 	}
 }
 
