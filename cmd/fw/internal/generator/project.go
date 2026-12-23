@@ -53,7 +53,7 @@ func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err 
 		return err
 	}
 	const port = "8080"
-	main, err := render(filepath.Join(name, "cmd", "main.go"), projectMainTmpl, projectData{
+	main, err := render(filepath.Join("cmd", "main.go"), projectMainTmpl, projectData{
 		ModulePath: modulePath,
 		Router:     router,
 		Transport:  ModuleTransportHTTP,
@@ -62,13 +62,13 @@ func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err 
 	if err != nil {
 		return err
 	}
-	modules := &projectFile{path: filepath.Join(name, modulesFile), content: []byte(modulesFileContent)}
+	modules := &projectFile{path: modulesFile, content: []byte(modulesFileContent)}
 
 	if err := createGeneratedDir(name); err != nil {
 		return err
 	}
 	defer cleanupGeneratedDir(name, &err)
-	if err := createFiles(w, "", main, modules); err != nil {
+	if err := createFiles(w, name, main, modules); err != nil {
 		return err
 	}
 	if err := writeDevelopmentFiles(w, name); err != nil {

@@ -97,6 +97,9 @@ func TestNewProjectCompilesAndServesNativeRoutes(t *testing.T) {
 			if err := NewProject(&summary, project, "example.com/"+project, router, root); err != nil {
 				t.Fatalf("NewProject() error = %v", err)
 			}
+			if want := "  create cmd/main.go\n  create internal/modules/modules.go\n  create .air.toml\n"; !strings.Contains(summary.String(), want) {
+				t.Errorf("NewProject() doesn't print its files relative to the project:\n%s", summary.String())
+			}
 			if got := strings.Contains(summary.String(), "  go work use "+project+"\n  cd "+project+"\n"); got != inWorkspace {
 				t.Errorf("NewProject() says to run go work use = %t, want %t:\n%s", got, inWorkspace, summary.String())
 			}
