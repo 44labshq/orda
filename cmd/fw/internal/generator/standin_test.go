@@ -131,7 +131,8 @@ type Account struct {
 func lacksNothing(string) bool { return false }
 
 func TestStandInCopiesTheContract(t *testing.T) {
-	startProject(t, "order-item")
+	startProject(t)
+	addModule(t, "order-item", ModuleConfig{Transport: ModuleTransportNone})
 	for _, tt := range []struct{ transport, envVar, client string }{
 		{"http", "ORDER_ITEM_URL", "Timeout: 10 * time.Second"},
 		{"grpc", "ORDER_ITEM_ADDR", `credentials.NewClientTLSFromCert(nil, "")`},
@@ -196,7 +197,8 @@ func TestStandInsCompile(t *testing.T) {
 	}
 	t.Setenv("GOWORK", "off")
 	root := frameworkRoot(t)
-	startProject(t, "user")
+	startProject(t)
+	addModule(t, "user", ModuleConfig{Transport: ModuleTransportNone})
 	for path, content := range billingModule {
 		writeFixture(t, filepath.Join("internal", "modules", "billing", path), content)
 	}

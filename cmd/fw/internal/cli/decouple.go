@@ -39,7 +39,7 @@ func newDecoupleCommand() *cobra.Command {
 	cmd.Flags().StringVar(&cfg.ModulePath, "module", "", "Go module path of the new service (e.g. github.com/you/order-service)")
 	cmd.Flags().StringVar(&cfg.Output, "output", "", "Output path for the new service (default: ./microservices/<module>)")
 	cmd.Flags().StringVar(&cfg.Port, "port", ":8081", "Listen address for the standalone service")
-	cmd.Flags().StringVar(&cfg.Transport, "transport", "http", "Standalone and dependency client transport: http or grpc")
+	cmd.Flags().StringVar(&cfg.Transport, "transport", "http", "Transport of the new service: http or grpc")
 	cmd.Flags().StringVar(&cfg.Router, "router", "", "HTTP router: chi or gin (defaults to .fw.json; must match the source module)")
 	cmd.Flags().StringVar(&cfg.LocalFW, "local", "", "Path to local fw framework (adds replace directives in go.mod)")
 	return cmd

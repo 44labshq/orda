@@ -111,15 +111,22 @@ func registerMethod(transport string) string {
 	return "RegisterRoutes"
 }
 
-// checkTransportAbsent refuses a module that already has the transport. Any
-// type of its package may declare the method, since Module can get it from a
-// handler that it embeds.
-func checkTransportAbsent(m *moduleSource, transport string) error {
-	method := registerMethod(transport)
+// transportFile returns the file that serves the module over transport, or
+// nil if it doesn't. Any type of its package may declare the method, since
+// Module can get it from a handler that it embeds.
+func (m *moduleSource) transportFile(transport string) *projectFile {
 	for file, function := range m.functions() {
-		if function.Recv != nil && function.Name.Name == method {
-			return fmt.Errorf("module %q already has %s: %s declares %s", m.Kebab, transportLabel(transport), file.path, method)
+		if function.Recv != nil && function.Name.Name == registerMethod(transport) {
+			return file
 		}
+	}
+	return nil
+}
+
+// checkTransportAbsent refuses a module that already has the transport.
+func checkTransportAbsent(m *moduleSource, transport string) error {
+	if file := m.transportFile(transport); file != nil {
+		return fmt.Errorf("module %q already has %s: %s declares %s", m.Kebab, transportLabel(transport), file.path, registerMethod(transport))
 	}
 	return nil
 }

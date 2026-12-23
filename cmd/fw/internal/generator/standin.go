@@ -48,9 +48,10 @@ type stubMethod struct {
 
 // newStandIn reads the module in internal/modules/<dir> and renders its
 // stand-in, whose client calls the module's service over transport, http or
-// grpc. The files' paths are relative to the new project, and lacks reports
-// whether that project lacks a package. It fails when the module has no
-// Service interface, or one whose methods it can't read.
+// grpc, or over the other one if the module serves only that. The files' paths
+// are relative to the new project, and lacks reports whether that project
+// lacks a package. It fails when the module has no Service interface, or one
+// whose methods it can't read.
 func newStandIn(dir, transport string, lacks func(importPath string) bool) (standIn, error) {
 	m, err := readModule(dir)
 	if err != nil {
@@ -65,6 +66,13 @@ func newStandIn(dir, transport string, lacks func(importPath string) bool) (stan
 		return standIn{}, err
 	}
 
+	other := ModuleTransportHTTP
+	if transport == ModuleTransportHTTP {
+		other = ModuleTransportGRPC
+	}
+	if m.transportFile(transport) == nil && m.transportFile(other) != nil {
+		transport = other
+	}
 	data := standInData{Package: m.Package, Name: m.constName(), Display: m.Package, Transport: transport}
 	if parsed, err := parseName(data.Name); err == nil {
 		data.Display = parsed.Kebab
@@ -74,7 +82,7 @@ func newStandIn(dir, transport string, lacks func(importPath string) bool) (stan
 	}
 	imports := importSet{"context": {path: "context"}}
 	suffix, transportName := "URL", "HTTP"
-	if transport == "grpc" {
+	if transport == ModuleTransportGRPC {
 		suffix, transportName = "ADDR", "gRPC"
 		imports["grpc"] = importSpec{path: "google.golang.org/grpc"}
 		imports["credentials"] = importSpec{path: "google.golang.org/grpc/credentials"}

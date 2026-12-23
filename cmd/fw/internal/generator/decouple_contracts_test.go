@@ -11,16 +11,26 @@ import (
 )
 
 func TestDecoupleGeneratesStandInsForDependencies(t *testing.T) {
-	for _, transport := range []string{"http", "grpc"} {
-		t.Run(transport, func(t *testing.T) {
-			startProject(t, "user", "order")
+	for _, tt := range []struct{ name, transport, userTransport string }{
+		{"http", "http", "http"},
+		{"grpc", "grpc", "grpc"},
+		{"grpc needs http", "grpc", "http"},
+		{"http needs grpc", "http", "grpc"},
+		{"grpc needs neither", "grpc", "none"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			startProject(t, "order")
+			addModule(t, "user", ModuleConfig{Transport: "none"})
+			if tt.userTransport != "none" {
+				writeFixture(t, "internal/modules/user/user_transport.go", "package user\n\nfunc (*Module) "+registerMethod(tt.userTransport)+"() {}\n")
+			}
 			writeFixture(t, "internal/modules/order/order_dependencies.go", `package order
 
 import "example.com/app/internal/modules/user"
 
 var users user.Service
 `)
-			if transport == "grpc" {
+			if tt.transport == "grpc" {
 				writeFixture(t, "internal/modules/order/order_grpc.go", `package order
 
 import "google.golang.org/grpc"
@@ -29,11 +39,11 @@ func (*Module) RegisterGRPC(*grpc.Server) {}
 `)
 			}
 			var summary bytes.Buffer
-			if err := DecoupleModule(&summary, "order", "example.com/app", DecoupleConfig{ModulePath: "example.com/order-service", Output: "output", Port: ":8081", Transport: transport, Router: routerChi}); err != nil {
+			if err := DecoupleModule(&summary, "order", "example.com/app", DecoupleConfig{ModulePath: "example.com/order-service", Output: "output", Port: ":8081", Transport: tt.transport, Router: routerChi}); err != nil {
 				t.Fatal(err)
 			}
 			address, credentials := `os.Getenv("USER_URL")`, "Timeout: 10 * time.Second"
-			if transport == "grpc" {
+			if tt.userTransport != "http" {
 				address, credentials = `os.Getenv("USER_ADDR")`, `credentials.NewClientTLSFromCert(nil, "")`
 			}
 			for path, wants := range map[string][]string{
