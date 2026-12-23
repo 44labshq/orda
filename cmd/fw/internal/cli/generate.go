@@ -11,6 +11,9 @@ func newGenerateCommand() *cobra.Command {
 		Use:     "gen",
 		Aliases: []string{"generate", "g"},
 		Short:   "Generate code (modules, services, protos, etc.)",
+		// Cobra checks the arguments only of a command that runs something.
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			generator.WarnAboutOtherRelease(cmd.ErrOrStderr(), ".")
 		},

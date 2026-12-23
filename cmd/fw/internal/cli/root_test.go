@@ -397,6 +397,7 @@ func TestUsageIsPrintedOnlyForUsageErrors(t *testing.T) {
 		{[]string{"dec", "user", "--port", "8081"}, false}, // a flag's value, checked when it runs
 		{[]string{"dev", "--bogus"}, true},
 		{[]string{"gen", "module"}, true},
+		{[]string{"gen", "controller", "user"}, true},
 		{[]string{"gen", "transport", "user"}, true}, // without the required --transport
 	} {
 		cmd := newRootCommand()
