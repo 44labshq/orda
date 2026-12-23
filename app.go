@@ -113,19 +113,19 @@ func (a *App) RegisterModules(modules ...Module) error {
 // order of their dependencies.
 func (a *App) setup() error {
 	if a.shutdownTimeout < 0 {
-		return errors.New("fw: shutdown timeout cannot be negative")
+		return errors.New("shutdown timeout cannot be negative")
 	}
 	if a.finalizationTimeout < 0 {
-		return errors.New("fw: finalization timeout cannot be negative")
+		return errors.New("finalization timeout cannot be negative")
 	}
 	services, err := orderApplicationServices(a.applicationServices, a.services)
 	if err != nil {
-		return fmt.Errorf("fw: %w", err)
+		return err
 	}
 	a.applicationServices = services
 	modules, imports, err := orderModules(a.modules)
 	if err != nil {
-		return fmt.Errorf("fw: %w", err)
+		return err
 	}
 	a.modules = modules
 	a.moduleScopes = make(map[ModuleName]*ServiceRegistry, len(modules))
@@ -135,7 +135,7 @@ func (a *App) setup() error {
 	}
 	for i, transport := range a.transports {
 		if isNil(transport) {
-			return fmt.Errorf("fw: transport %d is nil", i)
+			return fmt.Errorf("transport %d is nil", i)
 		}
 	}
 	return nil

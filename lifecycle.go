@@ -51,7 +51,8 @@ func (a *App) Start(ctx context.Context) error {
 		return err
 	}
 
-	if err := a.setup(); err != nil {
+	if err := a.call("phase", "setup", "Name and Imports", a.setup); err != nil {
+		err = fmt.Errorf("fw: %w", err)
 		return a.shutdownStartup(shutdownTrigger{cause: err}, err, nil)
 	}
 	if trigger, ok := a.pendingShutdown(ctx); ok {

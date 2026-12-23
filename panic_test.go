@@ -182,6 +182,37 @@ func TestRunnerPanicClosesOtherComponents(t *testing.T) {
 	}
 }
 
+type panickingModule struct{ Module }
+
+func (panickingModule) Imports() []ModuleName { panic("boom") }
+
+func TestPanicBeforeRegisterIsReturned(t *testing.T) {
+	recorder := &eventRecorder{}
+	logger := &logRecorder{}
+	app := New(Config{Logger: slog.New(logger)})
+	registerService(t, app, &fakeService{name: "postgres", recorder: recorder})
+	app.RegisterModules(panickingModule{&fakeModule{name: "user", recorder: recorder}})
+
+	err := app.Start(t.Context())
+	var panicErr *PanicError
+	if !errors.As(err, &panicErr) || err.Error() != "fw: panic: boom" {
+		t.Fatalf("Start() error = %v, want the panic", err)
+	}
+	if events := recorder.snapshot(); !slices.Equal(events, []string{"close service postgres"}) {
+		t.Errorf("events = %v, want only the service closed", events)
+	}
+	if stopErr := app.Stop(t.Context()); stopErr != err {
+		t.Errorf("Stop() error = %v, want the original result %v", stopErr, err)
+	}
+	var logged bool
+	for _, entry := range logger.snapshot() {
+		logged = logged || entry.msg == "recovered panic" && strings.Contains(fmt.Sprint(entry.attrs["stack"]), "panickingModule.Imports")
+	}
+	if !logged {
+		t.Error("the stack of the panic wasn't logged")
+	}
+}
+
 func TestPanicErrorUnwrapsErrorValues(t *testing.T) {
 	cause := errors.New("cause")
 	if err := error(&PanicError{Value: cause}); !errors.Is(err, cause) {
