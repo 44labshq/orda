@@ -68,6 +68,25 @@ func TestPrepareUsesDefaultsAndRegistersGRPCModules(t *testing.T) {
 	}
 }
 
+type incompatibleModule struct{ fw.Module }
+
+func (incompatibleModule) RegisterGRPC(grpc.ServiceRegistrar) {}
+
+func TestPrepareRefusesAnotherRegisterGRPCSignature(t *testing.T) {
+	compatible := &testModule{}
+	server := grpc.NewServer()
+	transport := New(Config{Addr: "127.0.0.1:0", Server: server})
+
+	err := transport.Prepare(t.Context(), testDeps(compatible, incompatibleModule{&testModule{}}))
+	if err == nil || !strings.Contains(err.Error(), `module "user": incompatible RegisterGRPC signature`) ||
+		!strings.Contains(err.Error(), "expected RegisterGRPC(*grpc.Server)") {
+		t.Fatalf("Prepare() error = %v, want one that names the module and the right signature", err)
+	}
+	if compatible.registrations != 0 || len(server.GetServiceInfo()) != 0 {
+		t.Error("services were registered before the signatures were checked")
+	}
+}
+
 func TestAddrReportsBoundAddress(t *testing.T) {
 	transport := New(Config{Addr: "127.0.0.1:0"})
 	if address := transport.Addr(); address != nil {

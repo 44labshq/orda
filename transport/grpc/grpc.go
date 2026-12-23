@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"reflect"
 	"sync"
 	"sync/atomic"
 
@@ -121,10 +122,12 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 		options := append(defaultServerOptions(t.Name(), deps.Logger), t.config.ServerOptions...)
 		server = grpc.NewServer(options...)
 	}
-	for _, module := range deps.Modules {
-		if grpcModule, ok := module.(Module); ok {
-			grpcModule.RegisterGRPC(server)
-		}
+	modules, err := grpcModules(deps.Modules)
+	if err != nil {
+		return err
+	}
+	for _, module := range modules {
+		module.RegisterGRPC(server)
 	}
 	registerHealth(server, deps.Health)
 
@@ -132,6 +135,21 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 	t.server = server
 	t.listener = listener
 	return nil
+}
+
+// grpcModules returns the modules that expose gRPC services. It refuses a
+// RegisterGRPC with another signature, which nothing would call.
+func grpcModules(modules []fw.Module) ([]Module, error) {
+	var found []Module
+	for _, module := range modules {
+		if grpcModule, ok := module.(Module); ok {
+			found = append(found, grpcModule)
+		} else if method, ok := reflect.TypeOf(module).MethodByName("RegisterGRPC"); ok {
+			return nil, fmt.Errorf("module %q: incompatible RegisterGRPC signature %v; expected RegisterGRPC(*grpc.Server)",
+				module.Name(), method.Type)
+		}
+	}
+	return found, nil
 }
 
 // Run serves gRPC until Stop is called or the server fails.
