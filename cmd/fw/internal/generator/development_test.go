@@ -26,8 +26,10 @@ func assertDevelopmentFiles(t *testing.T, output string) {
 	if err != nil {
 		t.Fatalf("ReadFile(%q) error = %v", gitignorePath, err)
 	}
-	if !strings.Contains(string(gitignore), "/tmp/") {
-		t.Errorf("generated .gitignore does not exclude Air output:\n%s", gitignore)
+	for _, want := range []string{"\n/tmp/\n", "\n.env*\n!.env.example\n"} {
+		if !strings.Contains(string(gitignore), want) {
+			t.Errorf("generated .gitignore is missing %q:\n%s", want, gitignore)
+		}
 	}
 }
 

@@ -39,6 +39,10 @@ tmp_dir = "tmp"
 
 const projectGitignore = `# Air
 /tmp/
+
+# Settings and secrets
+.env*
+!.env.example
 `
 
 // EnsureAirConfig creates the Air configuration of the project in dir and
