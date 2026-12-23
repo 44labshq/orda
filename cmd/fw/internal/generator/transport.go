@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/types"
 	"io"
 	"os"
 	"slices"
@@ -29,7 +30,7 @@ func AddTransport(w io.Writer, name, modPath string, config ModuleConfig) (err e
 	if err != nil {
 		return err
 	}
-	if err := cmp.Or(checkTransportAbsent(m, config.Transport), checkTransportNeeds(m)); err != nil {
+	if err := cmp.Or(checkTransportAbsent(m, config.Transport), checkTransportNeeds(m, config.Transport)); err != nil {
 		return err
 	}
 	if config.Transport == ModuleTransportGRPC {
@@ -133,10 +134,10 @@ func checkTransportAbsent(m *moduleSource, transport string) error {
 
 // checkTransportNeeds refuses a module that lacks what a transport file
 // uses, and says what to add: a Module struct with service and logger
-// fields, a Service interface with Create and GetByID, and ErrNotFound.
-// Everything else about the module is up to its author. A module made by
-// fw v0.5 lacks the logger field.
-func checkTransportNeeds(m *moduleSource) error {
+// fields, a Service interface with Create and GetByID as fw gen module
+// writes them, ErrNotFound, and an ID for gRPC. Everything else about the
+// module is up to its author. A module made by fw v0.5 lacks the logger field.
+func checkTransportNeeds(m *moduleSource, transport string) error {
 	module, ok := m.types["Module"]
 	var structure *ast.StructType
 	if ok {
@@ -157,25 +158,55 @@ func checkTransportNeeds(m *moduleSource) error {
 		}
 	}
 
-	service, ok := m.interfaceNamed("Service")
-	if !ok {
+	if _, ok := m.interfaceNamed("Service"); !ok {
 		return fmt.Errorf("module %q declares no Service interface, which the new file calls: add one with Create and GetByID, as fw gen module does", m.Kebab)
 	}
-	// An embedded interface of the package's own may supply the methods.
-	embedsLocal := slices.ContainsFunc(service.Methods.List, func(field *ast.Field) bool {
-		_, local := field.Type.(*ast.Ident)
-		return local && len(field.Names) == 0
-	})
-	for _, method := range []string{"Create", "GetByID"} {
-		if !embedsLocal && !hasField(service.Methods, method) {
-			return fmt.Errorf("module %q has no %s method in its Service interface in %s, which the new file calls", m.Kebab, method, m.types["Service"].file.path)
+	for _, call := range []struct{ method, signature string }{
+		{"Create", "func(context.Context, *" + m.Pascal + ") error"},
+		{"GetByID", "func(context.Context, string) (*" + m.Pascal + ", error)"},
+	} {
+		method, ok := m.serviceMethod(call.method)
+		if !ok {
+			return fmt.Errorf("module %q has no %s method in its Service interface in %s, which the new file calls", m.Kebab, call.method, m.types["Service"].file.path)
 		}
+		if signature := signatureText(method.typ); signature != call.signature {
+			return fmt.Errorf(
+				"module %q has another %s than the new file calls: it's %s in %s, not %s. Write this transport by hand",
+				m.Kebab, call.method, signature, method.file.path, call.signature,
+			)
+		}
+	}
+	if entity, ok := m.types[m.Pascal]; ok && transport == ModuleTransportGRPC && !hasStringID(entity.spec) {
+		return fmt.Errorf("module %q has no string field ID in %s in %s, which the new file uses", m.Kebab, m.Pascal, entity.file.path)
 	}
 
 	if !declares(m.files, "ErrNotFound") {
 		return fmt.Errorf("module %q declares no ErrNotFound, which the new file checks for: add var ErrNotFound = errors.New(%q)", m.Kebab, m.Kebab+" not found")
 	}
 	return nil
+}
+
+// signatureText renders a method's signature without its parameters' names,
+// such as func(context.Context, string) (*User, error).
+func signatureText(signature *ast.FuncType) string {
+	unnamed := func(fields *ast.FieldList) *ast.FieldList {
+		list := &ast.FieldList{}
+		for _, typ := range fieldTypes(fields) {
+			list.List = append(list.List, &ast.Field{Type: typ})
+		}
+		return list
+	}
+	return types.ExprString(&ast.FuncType{Params: unnamed(signature.Params), Results: unnamed(signature.Results)})
+}
+
+// hasStringID reports whether a type is a struct that has, or could embed, a
+// string field ID.
+func hasStringID(spec *ast.TypeSpec) bool {
+	structure, ok := spec.Type.(*ast.StructType)
+	return ok && slices.ContainsFunc(structure.Fields.List, func(field *ast.Field) bool {
+		isID := slices.ContainsFunc(field.Names, func(name *ast.Ident) bool { return name.Name == "ID" })
+		return len(field.Names) == 0 || isID && types.ExprString(field.Type) == "string"
+	})
 }
 
 // hasField reports whether fields declares name.

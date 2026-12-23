@@ -201,6 +201,36 @@ func (m *Module) Init(context.Context, *fw.Deps) error { return nil }
 				filepath.Join("internal", "modules", "user", "user_module.go") + ", which the new file calls",
 		},
 		{
+			name:      "another Create",
+			transport: ModuleTransportHTTP,
+			setup: func(t *testing.T) {
+				writeFixture(t, filepath.Join("internal", "modules", "user", "user_module.go"), moduleWithContract(
+					"type Service interface {\n\tCreate(ctx context.Context, input CreateInput) (*User, error)\n\tReader\n}\n\n"+
+						"type CreateInput struct{}\n\ntype Reader interface {\n\tGetByID(context.Context, string) (*User, error)\n}\n"))
+			},
+			want: `module "user" has another Create than the new file calls: it's func(context.Context, CreateInput) (*User, error) in ` +
+				filepath.Join("internal", "modules", "user", "user_module.go") + ", not func(context.Context, *User) error. Write this transport by hand",
+		},
+		{
+			name:      "another GetByID",
+			transport: ModuleTransportHTTP,
+			setup: func(t *testing.T) {
+				writeFixture(t, filepath.Join("internal", "modules", "user", "user_module.go"), moduleWithContract(
+					"type Service interface {\n\tCreate(ctx context.Context, entity *User) error\n"+
+						"\tGetByID(ctx context.Context, tenant, id string) (*User, error)\n}\n"))
+			},
+			want: `module "user" has another GetByID than the new file calls: it's func(context.Context, string, string) (*User, error)`,
+		},
+		{
+			name:      "an ID that isn't a string",
+			transport: ModuleTransportGRPC,
+			setup: func(t *testing.T) {
+				generateModule(ModuleTransportNone)(t)
+				writeFixture(t, filepath.Join("internal", "modules", "user", "user_model.go"), "package user\n\ntype User struct{ ID int64 }\n")
+			},
+			want: `module "user" has no string field ID in User in ` + filepath.Join("internal", "modules", "user", "user_model.go"),
+		},
+		{
 			name:      "no ErrNotFound",
 			transport: ModuleTransportGRPC,
 			setup: func(t *testing.T) {
