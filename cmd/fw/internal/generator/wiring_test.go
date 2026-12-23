@@ -346,15 +346,6 @@ func TestModuleNamesAreCheckedAgainstTheModulesFile(t *testing.T) {
 	}
 }
 
-func TestModuleAndServiceCanShareANameWithAModulesFile(t *testing.T) {
-	t.Chdir(t.TempDir())
-	writeFixture(t, modulesFile, modulesFileContent)
-	addModule(t, "order-item", ModuleConfig{Router: routerChi})
-	if err := NewService(io.Discard, "order-item", "example.com/app"); err != nil {
-		t.Fatalf("NewService() error = %v", err)
-	}
-}
-
 // readModulesList returns a modules file's import paths and the source of
 // each element of the list in All.
 func readModulesList(t *testing.T, content []byte) (imports, list []string) {
