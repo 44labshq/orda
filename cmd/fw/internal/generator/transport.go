@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"io"
 	"os"
@@ -150,12 +151,18 @@ func checkTransportNeeds(m *moduleSource, transport string) error {
 		{"service", "service Service", "m.service = NewService(...)"},
 		{"logger", "logger *slog.Logger", "m.logger = deps.Logger"},
 	} {
-		if !hasField(structure.Fields, field.name) {
+		if fieldType(structure.Fields, field.name) == nil {
 			return fmt.Errorf(
 				"module %q has no %s field, which the new file uses: add %q to the Module struct in %s and set it in Register with %q, as fw gen module does",
 				m.Kebab, field.name, field.declaration, module.file.path, field.assignment,
 			)
 		}
+	}
+	if logger := fieldType(structure.Fields, "logger"); !isLogger(module.file, logger) {
+		return fmt.Errorf(
+			"module %q has another logger than the new file uses: it's %s in %s, not *slog.Logger. Write this transport by hand",
+			m.Kebab, types.ExprString(logger), module.file.path,
+		)
 	}
 
 	if _, ok := m.interfaceNamed("Service"); !ok {
@@ -176,12 +183,12 @@ func checkTransportNeeds(m *moduleSource, transport string) error {
 			)
 		}
 	}
-	if entity, ok := m.types[m.Pascal]; ok && transport == ModuleTransportGRPC && !hasStringID(entity.spec) {
+	if entity, ok := m.types[m.Pascal]; ok && transport == ModuleTransportGRPC && !m.hasStringID(m.Pascal, 0) {
 		return fmt.Errorf("module %q has no string field ID in %s in %s, which the new file uses", m.Kebab, m.Pascal, entity.file.path)
 	}
 
-	if !declares(m.files, "ErrNotFound") {
-		return fmt.Errorf("module %q declares no ErrNotFound, which the new file checks for: add var ErrNotFound = errors.New(%q)", m.Kebab, m.Kebab+" not found")
+	if decl, ok := m.decls["ErrNotFound"].decl.(*ast.GenDecl); !ok || decl.Tok != token.VAR {
+		return fmt.Errorf("module %q has no variable ErrNotFound, which the new file checks for: add var ErrNotFound = errors.New(%q)", m.Kebab, m.Kebab+" not found")
 	}
 	return nil
 }
@@ -199,19 +206,41 @@ func signatureText(signature *ast.FuncType) string {
 	return types.ExprString(&ast.FuncType{Params: unnamed(signature.Params), Results: unnamed(signature.Results)})
 }
 
-// hasStringID reports whether a type is a struct that has, or could embed, a
-// string field ID.
-func hasStringID(spec *ast.TypeSpec) bool {
-	structure, ok := spec.Type.(*ast.StructType)
-	return ok && slices.ContainsFunc(structure.Fields.List, func(field *ast.Field) bool {
-		isID := slices.ContainsFunc(field.Names, func(name *ast.Ident) bool { return name.Name == "ID" })
-		return len(field.Names) == 0 || isID && types.ExprString(field.Type) == "string"
+// isLogger reports whether typ, in file, is the type of fw.Deps.Logger.
+func isLogger(file *projectFile, typ ast.Expr) bool {
+	if pointer, ok := typ.(*ast.StarExpr); ok {
+		return file.refersTo(pointer.X, "log/slog", "Logger")
+	}
+	return file.refersTo(typ, fwImportPath, "Logger")
+}
+
+// hasStringID reports whether the module's type called name is a struct with a
+// string field ID, its own or that of a type it embeds. One that it embeds
+// from another package may have the field.
+func (m *moduleSource) hasStringID(name string, depth int) bool {
+	decl, ok := m.types[name]
+	if !ok {
+		return true
+	}
+	structure, ok := decl.spec.Type.(*ast.StructType)
+	if !ok || depth > 8 {
+		return false
+	}
+	if id := fieldType(structure.Fields, "ID"); id != nil {
+		return types.ExprString(id) == "string"
+	}
+	return slices.ContainsFunc(structure.Fields.List, func(field *ast.Field) bool {
+		return len(field.Names) == 0 && m.hasStringID(typeName(field.Type), depth+1)
 	})
 }
 
-// hasField reports whether fields declares name.
-func hasField(fields *ast.FieldList, name string) bool {
-	return slices.ContainsFunc(fields.List, func(field *ast.Field) bool {
-		return slices.ContainsFunc(field.Names, func(ident *ast.Ident) bool { return ident.Name == name })
-	})
+// fieldType returns the type of the field called name, or nil if fields
+// doesn't declare it.
+func fieldType(fields *ast.FieldList, name string) ast.Expr {
+	for _, field := range fields.List {
+		if slices.ContainsFunc(field.Names, func(ident *ast.Ident) bool { return ident.Name == name }) {
+			return field.Type
+		}
+	}
+	return nil
 }

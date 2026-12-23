@@ -231,6 +231,42 @@ func (m *Module) Init(context.Context, *fw.Deps) error { return nil }
 			want: `module "user" has no string field ID in User in ` + filepath.Join("internal", "modules", "user", "user_model.go"),
 		},
 		{
+			name:      "an ID that isn't a string in a type it embeds",
+			transport: ModuleTransportGRPC,
+			setup: func(t *testing.T) {
+				generateModule(ModuleTransportNone)(t)
+				writeFixture(t, filepath.Join("internal", "modules", "user", "user_model.go"),
+					"package user\n\ntype User struct{ *Record }\n\ntype Record struct{ ID int64 }\n")
+			},
+			want: `module "user" has no string field ID in User in ` + filepath.Join("internal", "modules", "user", "user_model.go"),
+		},
+		{
+			name:      "another logger",
+			transport: ModuleTransportHTTP,
+			setup: func(t *testing.T) {
+				generateModule(ModuleTransportNone)(t)
+				path := filepath.Join("internal", "modules", "user", "user_module.go")
+				content, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changes := strings.NewReplacer("log/slog", "log", "*slog.Logger", "*log.Logger", "deps.Logger", "log.Default()")
+				writeFixture(t, path, changes.Replace(string(content)))
+			},
+			want: `module "user" has another logger than the new file uses: it's *log.Logger in ` +
+				filepath.Join("internal", "modules", "user", "user_module.go") + ", not *slog.Logger. Write this transport by hand",
+		},
+		{
+			name:      "a type called ErrNotFound",
+			transport: ModuleTransportHTTP,
+			setup: func(t *testing.T) {
+				writeFixture(t, filepath.Join("internal", "modules", "user", "user_module.go"), moduleWithContract(
+					"type Service interface {\n\tCreate(ctx context.Context, entity *User) error\n"+
+						"\tGetByID(ctx context.Context, id string) (*User, error)\n}\n\ntype ErrNotFound struct{ ID string }\n"))
+			},
+			want: `module "user" has no variable ErrNotFound`,
+		},
+		{
 			name:      "no ErrNotFound",
 			transport: ModuleTransportGRPC,
 			setup: func(t *testing.T) {
@@ -238,7 +274,7 @@ func (m *Module) Init(context.Context, *fw.Deps) error { return nil }
 					"type Service interface {\n\tCreate(ctx context.Context, entity *User) error\n"+
 						"\tGetByID(ctx context.Context, id string) (*User, error)\n}\n"))
 			},
-			want: `module "user" declares no ErrNotFound, which the new file checks for: add var ErrNotFound = errors.New("user not found")`,
+			want: `module "user" has no variable ErrNotFound, which the new file checks for: add var ErrNotFound = errors.New("user not found")`,
 		},
 		{
 			name:      "a name the new file declares",
