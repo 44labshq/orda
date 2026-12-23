@@ -136,6 +136,9 @@ func TestDecoupleModulePreservesFiles(t *testing.T) {
 		"templates/welcome.html":  "<h1>Welcome</h1>\n",
 		"migrations/001_init.sql": "CREATE TABLE users (id text);\n",
 		"testdata/payload.bin":    "\x00\x01\xff",
+		"testdata/broken.go":      "Go ignores this file.\n",
+		"_old/user.go":            "And this one.\n",
+		".draft.go":               "This one too.\n",
 		"user_kept.go":            "package user\n\nvar  unformatted = 1\n",
 		"user_moved.go":           "package user\n\nimport _ \"example.com/app/internal/modules/user/pb\"\n",
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -20,8 +21,7 @@ type moduleSource struct {
 	names
 	files []*projectFile // its package's files, apart from its tests
 
-	// What they declare by name, with a method as Tier.Discount. The first
-	// declaration counts, since files for other platforms can repeat it.
+	// What they declare by name, with a method as Tier.Discount.
 	decls   map[string]declaration
 	types   map[string]typeDecl // the types among them
 	members map[string][]string // the methods and constants of each type
@@ -151,7 +151,7 @@ func readModule(dir string) (*moduleSource, error) {
 func (m *moduleSource) declare(file *projectFile, decl ast.Decl) {
 	// typ is the type that name belongs to, if any.
 	add := func(name, typ string, spec ast.Spec) {
-		if _, ok := m.decls[name]; ok || name == "_" || name == "init" {
+		if name == "_" || name == "init" {
 			return
 		}
 		m.decls[name] = declaration{file: file, decl: decl, spec: spec}
@@ -173,9 +173,7 @@ func (m *moduleSource) declare(file *projectFile, decl ast.Decl) {
 			switch spec := spec.(type) {
 			case *ast.TypeSpec:
 				add(spec.Name.Name, "", spec)
-				if _, ok := m.types[spec.Name.Name]; !ok {
-					m.types[spec.Name.Name] = typeDecl{file: file, spec: spec}
-				}
+				m.types[spec.Name.Name] = typeDecl{file: file, spec: spec}
 			case *ast.ValueSpec:
 				// A constant without a value repeats the type before it.
 				if decl.Tok == token.CONST && len(spec.Values) > 0 {
@@ -230,6 +228,8 @@ func (m *moduleSource) declarations() iter.Seq2[*projectFile, ast.Decl] {
 }
 
 // readGoDir reads the Go files directly in dir, either its tests or the rest.
+// It leaves out those that Go wouldn't build on this machine: files for other
+// platforms can declare the same names again.
 func readGoDir(dir string, tests bool) ([]*projectFile, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -239,6 +239,9 @@ func readGoDir(dir string, tests bool) ([]*projectFile, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || filepath.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go") != tests {
+			continue
+		}
+		if built, err := build.Default.MatchFile(dir, name); err == nil && !built {
 			continue
 		}
 		file, err := readFile(filepath.Join(dir, name), entry)
@@ -251,13 +254,18 @@ func readGoDir(dir string, tests bool) ([]*projectFile, error) {
 }
 
 // readTree reads the Go files in dir and its subdirectories, and lists the
-// paths of the other files there.
+// paths of the other files there. Those include the files that Go ignores, in
+// testdata and under names that start with _ or a dot, which may not parse.
 func readTree(dir string) (files []*projectFile, others []string, err error) {
+	ignored := func(element string) bool {
+		return element == "testdata" || element[0] == '_' || element[0] == '.'
+	}
 	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		relative, _ := filepath.Rel(dir, path)
 		switch {
 		case err != nil || entry.IsDir():
 			return err
-		case filepath.Ext(path) == ".go":
+		case filepath.Ext(path) == ".go" && !slices.ContainsFunc(strings.Split(relative, string(filepath.Separator)), ignored):
 			file, err := readFile(path, entry)
 			files = append(files, file)
 			return err

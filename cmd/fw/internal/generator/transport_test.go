@@ -56,6 +56,34 @@ func TestAddTransportAddsHTTPToAModuleWithoutOne(t *testing.T) {
 	}
 }
 
+// TestModuleWithFilesThatGoLeavesOut has files that repeat a name for each
+// platform, and a script that Go builds only when asked to.
+func TestModuleWithFilesThatGoLeavesOut(t *testing.T) {
+	startProject(t)
+	addModule(t, "user", ModuleConfig{Transport: ModuleTransportNone})
+	files := map[string]string{
+		"a_script.go":     "//go:build ignore\n\npackage main\n\nfunc main() {}\n",
+		"user_darwin.go":  "package user\n\nconst platform = \"macOS\"\n",
+		"user_linux.go":   "package user\n\nconst platform = \"Linux\"\n",
+		"user_windows.go": "package user\n\nconst platform = \"Windows\"\n",
+	}
+	for name, content := range files {
+		writeFixture(t, filepath.Join("internal", "modules", "user", name), content)
+	}
+	if err := AddTransport(io.Discard, "user", "example.com/app", ModuleConfig{Transport: ModuleTransportHTTP, Router: routerChi}); err != nil {
+		t.Errorf("AddTransport() error = %v", err)
+	}
+	if err := DecoupleModule(io.Discard, "user", "example.com/app", DecoupleConfig{ModulePath: "example.com/user-service", Output: "output", Port: ":8081", Transport: "http", Router: routerChi}); err != nil {
+		t.Fatalf("DecoupleModule() error = %v", err)
+	}
+	for name, content := range files {
+		copied, err := os.ReadFile(filepath.Join("output", "internal", "modules", "user", name))
+		if err != nil || string(copied) != content {
+			t.Errorf("%s = %q (error %v), want %q", name, copied, err, content)
+		}
+	}
+}
+
 func TestAddTransportAddsGRPCToAnHTTPModule(t *testing.T) {
 	if err := checkProtoTools(); err != nil {
 		t.Skip(err)
