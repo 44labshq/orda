@@ -42,6 +42,9 @@ func TestNewModuleRejectsNamesThatBreakGeneratedCode(t *testing.T) {
 		{"created", `created_service_test.go would declare created, which hides its import of "example.com/app/internal/modules/created"`},
 		{"testing", "testing_service_test.go would import testing and example.com/app/internal/modules/testing under one name, testing"},
 		{"errors", "errors_service_test.go would import errors and example.com/app/internal/modules/errors under one name, errors"},
+		{"vendor", "Go has rules of its own for a directory named vendor"},
+		{"internal", "Go has rules of its own for a directory named internal"},
+		{"test-data", "Go has rules of its own for a directory named testdata"},
 		{"modules", "it would create internal/modules/modules"},
 		{"services", "it would create internal/modules/services"},
 	}
@@ -73,6 +76,7 @@ func TestNewServiceRejectsNamesThatBreakGeneratedCode(t *testing.T) {
 		{"t", `t_service_test.go would declare t, which hides its import of "example.com/app/internal/services/t"`},
 		{"service", `service_service_test.go would declare service, which hides its import of "example.com/app/internal/services/service"`},
 		{"testing", "testing_service_test.go would import testing and example.com/app/internal/services/testing under one name, testing"},
+		{"internal", "Go has rules of its own for a directory named internal"},
 		{"services", "it would create internal/services/services"},
 	}
 	for _, tt := range tests {

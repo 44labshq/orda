@@ -79,6 +79,8 @@ func checkNewName(input string, n names, modPath, kind string) error {
 	switch {
 	case n.Package == "main" || n.Package == "init":
 		return fmt.Errorf("invalid name %q: Go can't import a package named %s", input, n.Package)
+	case n.Package == "internal" || n.Package == "testdata" || n.Package == "vendor":
+		return fmt.Errorf("invalid name %q: Go has rules of its own for a directory named %s", input, n.Package)
 	case types.Universe.Lookup(n.Package) != nil:
 		return fmt.Errorf("invalid name %q: %s is predeclared in Go, and importing a package with that name would hide it", input, n.Package)
 	case n.Package == "modules" || n.Package == "services":
