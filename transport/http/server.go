@@ -70,11 +70,23 @@ func limitBody(limit int64, next http.Handler) http.Handler {
 	limited := http.MaxBytesHandler(next, limit)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength > limit {
+			lingerAfterReply(w, r)
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 		limited.ServeHTTP(w, r)
 	})
+}
+
+// lingerAfterReply makes net/http wait before it closes the connection of a
+// client that's still sending its body, because closing at once can destroy the
+// answer before the client reads it. net/http does so for a body that passed the
+// limit of a MaxBytesReader. HTTP/2 doesn't need it, and a client that sent
+// Expect: 100-continue isn't sending: reading would ask it to start.
+func lingerAfterReply(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor == 1 && r.Header.Get("Expect") == "" {
+		_, _ = http.MaxBytesReader(w, r.Body, 0).Read(make([]byte, 1))
+	}
 }
 
 // newErrorLog routes net/http's own error messages, such as failed accepts

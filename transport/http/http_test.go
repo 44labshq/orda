@@ -1,6 +1,8 @@
 package fwhttp
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -652,6 +654,42 @@ func TestRequestBodyLimit(t *testing.T) {
 				t.Fatalf("read error = %v, want MaxBytesError: %t", readErr, tt.wantReadErr)
 			}
 		})
+	}
+}
+
+// A client that closes its connection after one request, as nginx does towards
+// its upstreams by default, used to lose the answer while it was still sending.
+func TestClientGetsTheAnswerToABodyThatIsTooLarge(t *testing.T) {
+	router := newTestRouter()
+	baseURL := serve(t, New(router, Config{Addr: "127.0.0.1:0", MaxBodyBytes: 16}), testDeps())
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	body := bytes.Repeat([]byte("x"), 8<<20)
+	for range 20 {
+		response, err := client.Post(baseURL+"/upload", "text/plain", bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST error = %v, want a 413 response", err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Fatalf("POST status = %d, want 413", response.StatusCode)
+		}
+	}
+}
+
+// A client that sends Expect: 100-continue waits for the server before it
+// sends the body, so a body that's too large is never sent.
+func TestBodyThatIsTooLargeIsNotAskedFor(t *testing.T) {
+	baseURL := serve(t, New(newTestRouter(), Config{Addr: "127.0.0.1:0", MaxBodyBytes: 16}), testDeps())
+	conn, err := net.Dial("tcp", strings.TrimPrefix(baseURL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = fmt.Fprint(conn, "POST /upload HTTP/1.1\r\nHost: fw\r\nContent-Length: 17\r\nExpect: 100-continue\r\n\r\n")
+	status, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.Contains(status, "413") {
+		t.Fatalf("answer = %q, %v; want 413 instead of 100 Continue", status, err)
 	}
 }
 
