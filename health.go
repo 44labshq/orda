@@ -3,8 +3,11 @@ package fw
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -347,7 +350,18 @@ func (e *healthEvaluator) wait(ctx context.Context) error {
 		e.workers.Wait()
 		close(done)
 	}()
-	return waitForComponents(ctx, done, "health checks")
+	err := waitForComponents(ctx, done, "health checks")
+	if err == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var stuck []string
+	for component := range e.running {
+		stuck = append(stuck, component.kind+" "+component.name)
+	}
+	slices.Sort(stuck)
+	return fmt.Errorf("%w: still running: %s", err, strings.Join(stuck, ", "))
 }
 
 func checkHealth(ctx context.Context, check func(context.Context) error) error {
