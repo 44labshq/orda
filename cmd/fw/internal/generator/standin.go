@@ -169,14 +169,7 @@ func envVar(name, suffix string) string {
 // values and an error that wraps errors.ErrUnsupported, or panics with that
 // error when the method has no error result.
 func (m *moduleSource) stub(method serviceMethod, transportName string) stubMethod {
-	var results []ast.Expr
-	if method.typ.Results != nil {
-		for _, field := range method.typ.Results.List {
-			for range max(len(field.Names), 1) {
-				results = append(results, field.Type)
-			}
-		}
-	}
+	results := fieldTypes(method.typ.Results)
 	failure := fmt.Sprintf("fmt.Errorf(%q, errors.ErrUnsupported)", m.Package+"."+method.name+" over "+transportName+": %w")
 	stub := stubMethod{Name: method.name, Receiver: "c"}
 	if len(results) > 0 && m.isError(results[len(results)-1]) {

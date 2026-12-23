@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -108,7 +109,7 @@ func underPath(path, root string) bool {
 
 // moduleNames returns the names of the module in internal/modules/<dir>,
 // whose package is pkg. The rest come from entity, the type its Service
-// creates, which is what generated files use. A module without one gets a
+// manages, which is what generated files use. A module without one gets a
 // type named after its package.
 func moduleNames(dir, pkg, entity string) names {
 	var words []string
@@ -128,22 +129,20 @@ func moduleNames(dir, pkg, entity string) names {
 	}
 }
 
-// createdType returns the type that the module's Service creates, which its
-// Create method takes after the context, or "" when there's none.
-func (m *moduleSource) createdType() string {
-	service, ok := m.interfaceNamed("Service")
-	if !ok {
-		return ""
+// entityType returns the type that the module's Service manages: what GetByID
+// returns, or without that method, what Create returns or takes. It's "" when
+// there's none.
+func (m *moduleSource) entityType() string {
+	var candidates []ast.Expr
+	if get, ok := m.serviceMethod("GetByID"); ok {
+		candidates = fieldTypes(get.typ.Results)
 	}
-	for _, method := range service.Methods.List {
-		create, ok := method.Type.(*ast.FuncType)
-		if !ok || len(method.Names) != 1 || method.Names[0].Name != "Create" {
-			continue
-		}
-		for _, parameter := range create.Params.List {
-			if name := typeName(parameter.Type); name != "" && types.Universe.Lookup(name) == nil {
-				return name
-			}
+	if create, ok := m.serviceMethod("Create"); ok {
+		candidates = slices.Concat(candidates, fieldTypes(create.typ.Results), fieldTypes(create.typ.Params))
+	}
+	for _, typ := range candidates {
+		if name := typeName(typ); name != "" && types.Universe.Lookup(name) == nil {
+			return name
 		}
 	}
 	return ""

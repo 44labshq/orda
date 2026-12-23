@@ -255,9 +255,21 @@ type serviceMethod struct {
 	file *projectFile
 }
 
+// serviceMethod returns the method of the module's Service called name, if it
+// has one that fw can read.
+func (m *moduleSource) serviceMethod(name string) (method serviceMethod, ok bool) {
+	methods, _ := m.serviceMethods()
+	i := slices.IndexFunc(methods, func(method serviceMethod) bool { return method.name == name })
+	if i < 0 {
+		return serviceMethod{}, false
+	}
+	return methods[i], true
+}
+
 // serviceMethods returns the methods of the module's Service and of the
 // interfaces it embeds, apart from fw.Service's, which the client always
-// implements.
+// implements. With an error, for an interface it can't read, it returns the
+// methods before that one.
 func (m *moduleSource) serviceMethods() ([]serviceMethod, error) {
 	var methods []serviceMethod
 	seen := map[string]bool{"Name": true, "Health": true, "Close": true}
@@ -269,7 +281,7 @@ func (m *moduleSource) serviceMethods() ([]serviceMethod, error) {
 		}
 		visited[name] = true
 		decl := m.types[name]
-		iface, ok := decl.spec.Type.(*ast.InterfaceType)
+		iface, ok := m.interfaceNamed(name)
 		if !ok || decl.spec.TypeParams != nil {
 			return fmt.Errorf("its Service embeds %s, which isn't an interface fw can read", name)
 		}
@@ -302,10 +314,20 @@ func (m *moduleSource) serviceMethods() ([]serviceMethod, error) {
 		}
 		return nil
 	}
-	if err := collect("Service"); err != nil {
-		return nil, err
+	return methods, collect("Service")
+}
+
+// fieldTypes returns the type of each parameter or result in fields.
+func fieldTypes(fields *ast.FieldList) []ast.Expr {
+	var types []ast.Expr
+	if fields != nil {
+		for _, field := range fields.List {
+			for range max(len(field.Names), 1) {
+				types = append(types, field.Type)
+			}
+		}
 	}
-	return methods, nil
+	return types
 }
 
 // uses returns the names that node, in file, uses: those that the module's

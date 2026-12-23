@@ -143,7 +143,7 @@ func readModule(dir string) (*moduleSource, error) {
 	for file, decl := range m.declarations() {
 		m.declare(file, decl)
 	}
-	m.names = moduleNames(dir, pkg, m.createdType())
+	m.names = moduleNames(dir, pkg, m.entityType())
 	return m, nil
 }
 

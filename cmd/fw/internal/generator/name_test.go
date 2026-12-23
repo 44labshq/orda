@@ -114,6 +114,22 @@ type Service interface {
 			want:   names{Package: "httpclient", Dir: "httpclient", Pascal: "HTTPClient", Kebab: "http-client", Camel: "httpClient"},
 		},
 		{
+			name: "a Create that takes something else",
+			files: map[string]string{"user/user.go": `package user
+
+import "context"
+
+type Service interface {
+	Create(ctx context.Context, input CreateInput) (string, error)
+	Reader
+}
+
+type Reader interface{ GetByID(ctx context.Context, id string) (*User, error) }
+`},
+			inputs: []string{"user"},
+			want:   names{Package: "user", Dir: "user", Pascal: "User", Kebab: "user", Camel: "user"},
+		},
+		{
 			name:   "no entity to create",
 			files:  map[string]string{"tag/tag.go": "package tag\n\ntype Service interface{ Create(label string) error }\n"},
 			inputs: []string{"tag"},
