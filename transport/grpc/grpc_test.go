@@ -214,49 +214,67 @@ func TestHealthServiceReportsOverallApplicationHealth(t *testing.T) {
 }
 
 func TestStopForcesActiveRPCClosedAfterDeadline(t *testing.T) {
-	started := make(chan struct{})
-	stopped := make(chan struct{})
-	server := grpc.NewServer()
-	server.RegisterService(&blockingServiceDesc, &blockingServer{started: started, stopped: stopped})
-	transport := New(Config{Addr: "127.0.0.1:0", Server: server})
-	if err := transport.Prepare(context.Background(), testDeps()); err != nil {
-		t.Fatalf("Prepare() error = %v", err)
-	}
-	runDone := make(chan error, 1)
-	go func() { runDone <- transport.Run(context.Background()) }()
+	for _, ignoresContext := range []bool{false, true} {
+		t.Run(fmt.Sprintf("handler ignores its context %t", ignoresContext), func(t *testing.T) {
+			started := make(chan struct{})
+			stopped := make(chan struct{})
+			blocking := &blockingServer{started: started, stopped: stopped}
+			if ignoresContext {
+				blocking.release = make(chan struct{})
+				defer close(blocking.release)
+			}
+			server := grpc.NewServer()
+			server.RegisterService(&blockingServiceDesc, blocking)
+			transport := New(Config{Addr: "127.0.0.1:0", Server: server})
+			if err := transport.Prepare(context.Background(), testDeps()); err != nil {
+				t.Fatalf("Prepare() error = %v", err)
+			}
+			runDone := make(chan error, 1)
+			go func() { runDone <- transport.Run(context.Background()) }()
 
-	conn, err := grpc.NewClient(
-		"passthrough:///"+transport.Addr().String(),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
-	if err != nil {
-		t.Fatalf("grpc.NewClient() error = %v", err)
-	}
-	defer conn.Close()
-	rpcDone := make(chan error, 1)
-	go func() {
-		rpcDone <- conn.Invoke(
-			context.Background(),
-			"/test.Blocker/Block",
-			&grpc_health_v1.HealthCheckRequest{},
-			&grpc_health_v1.HealthCheckResponse{},
-		)
-	}()
-	waitForSignal(t, started, "gRPC call")
+			conn, err := grpc.NewClient(
+				"passthrough:///"+transport.Addr().String(),
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+			)
+			if err != nil {
+				t.Fatalf("grpc.NewClient() error = %v", err)
+			}
+			defer conn.Close()
+			rpcDone := make(chan error, 1)
+			go func() {
+				rpcDone <- conn.Invoke(
+					context.Background(),
+					"/test.Blocker/Block",
+					&grpc_health_v1.HealthCheckRequest{},
+					&grpc_health_v1.HealthCheckResponse{},
+				)
+			}()
+			waitForSignal(t, started, "gRPC call")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := transport.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Stop() error = %v, want deadline exceeded", err)
-	}
-	waitForSignal(t, stopped, "forced gRPC call cancellation")
-	if err := <-runDone; err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	select {
-	case <-rpcDone:
-	case <-time.After(time.Second):
-		t.Fatal("gRPC client remained blocked after forced stop")
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			stopDone := make(chan error, 1)
+			go func() { stopDone <- transport.Stop(ctx) }()
+			select {
+			case err := <-stopDone:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("Stop() error = %v, want deadline exceeded", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("Stop() waits for the handler")
+			}
+			if !ignoresContext {
+				waitForSignal(t, stopped, "forced gRPC call cancellation")
+			}
+			if err := <-runDone; err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			select {
+			case <-rpcDone:
+			case <-time.After(time.Second):
+				t.Fatal("gRPC client remained blocked after forced stop")
+			}
+		})
 	}
 }
 
@@ -284,6 +302,7 @@ type blocker interface {
 type blockingServer struct {
 	started  chan struct{}
 	stopped  chan struct{}
+	release  chan struct{} // when set, Block waits for it instead of its context
 	stopOnce sync.Once
 }
 
@@ -292,6 +311,10 @@ func (s *blockingServer) Block(
 	_ *grpc_health_v1.HealthCheckRequest,
 ) (*grpc_health_v1.HealthCheckResponse, error) {
 	close(s.started)
+	if s.release != nil {
+		<-s.release
+		return nil, nil
+	}
 	<-ctx.Done()
 	s.stopOnce.Do(func() { close(s.stopped) })
 	return nil, ctx.Err()

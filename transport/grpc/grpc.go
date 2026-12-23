@@ -189,8 +189,8 @@ func (t *Transport) stop(ctx context.Context) error {
 		return closeListener(listener)
 	case <-ctx.Done():
 		logger.Warn("grpc graceful stop timed out, forcing stop", "transport", t.Name())
+		// This cancels the handlers' contexts, and doesn't wait for the handlers.
 		server.Stop()
-		<-done
 		return errors.Join(
 			fmt.Errorf("gracefully stop grpc server: %w", ctx.Err()),
 			closeListener(listener),
