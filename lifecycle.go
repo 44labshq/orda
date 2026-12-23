@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// stopGrace is how long a hook may take to return after its time to stop is up.
+const stopGrace = time.Second
+
 var errStopRequested = errors.New("fw: stop requested")
 
 // ErrShutdownIncomplete means fw could not confirm that all work stopped.
@@ -200,7 +203,7 @@ func (a *App) endStartup(parent, runtimeCtx context.Context, err error, transpor
 	trigger, ok := a.pendingShutdown(parent)
 	if !ok {
 		trigger.cause = err
-	} else if cancellationError(runtimeCtx, err) {
+	} else if cancellationError(runtimeCtx, err) && !errors.Is(err, errHookRunning) {
 		err = nil
 	}
 	return a.shutdownStartup(trigger, err, transports)
@@ -212,6 +215,9 @@ func (a *App) endStartup(parent, runtimeCtx context.Context, err error, transpor
 func (a *App) shutdownStartup(trigger shutdownTrigger, startupErr error, transports []Transport) error {
 	ctx, workCtx, cancel := a.beginShutdown(trigger)
 	defer cancel()
+	if errors.Is(startupErr, errHookRunning) {
+		return a.abortShutdown(startupErr)
+	}
 
 	err := a.stopTransports(workCtx, transports)
 	if err == nil {
@@ -316,7 +322,7 @@ func (a *App) stopModules(ctx context.Context, runners map[ModuleName]<-chan str
 		name := module.Name()
 		if stopper, ok := module.(Stopper); ok {
 			a.logger.Info("stopping module", "module", name)
-			if err := a.call("module", string(name), "Stop", func() error { return stopper.Stop(ctx) }); err != nil {
+			if err := a.callWithin(ctx, stopGrace, "module", string(name), "Stop", stopper.Stop); err != nil {
 				return fmt.Errorf("fw: stop module %q: %w", name, err)
 			}
 		}
@@ -332,7 +338,7 @@ func (a *App) stopApplicationServices(ctx context.Context, runners map[string]<-
 		name := service.Name()
 		if stopper, ok := service.Service.(Stopper); ok && !service.finalizes() {
 			a.logger.Info("stopping service", "service", name)
-			if err := a.call("service", name, "Stop", func() error { return stopper.Stop(ctx) }); err != nil {
+			if err := a.callWithin(ctx, stopGrace, "service", name, "Stop", stopper.Stop); err != nil {
 				return fmt.Errorf("fw: stop application service %q: %w", name, err)
 			}
 		}
@@ -372,7 +378,8 @@ func (a *App) prepareTransports(ctx context.Context) ([]Transport, error) {
 	for i, transport := range a.transports {
 		name := transport.Name()
 		a.logger.Info("preparing transport", "transport", name)
-		if err := a.call("transport", name, "Prepare", func() error { return transport.Prepare(ctx, deps) }); err != nil {
+		prepare := func(ctx context.Context) error { return transport.Prepare(ctx, deps) }
+		if err := a.callWithin(ctx, a.shutdownTimeout, "transport", name, "Prepare", prepare); err != nil {
 			return a.transports[:i], fmt.Errorf("fw: prepare transport %q: %w", name, err)
 		}
 	}
@@ -469,7 +476,7 @@ func (a *App) stopTransports(ctx context.Context, transports []Transport) error 
 		stops.Go(func() {
 			name := transport.Name()
 			a.logger.Info("stopping transport", "transport", name)
-			if err := a.call("transport", name, "Stop", func() error { return transport.Stop(ctx) }); err != nil {
+			if err := a.callWithin(ctx, stopGrace, "transport", name, "Stop", transport.Stop); err != nil {
 				errs[i] = fmt.Errorf("fw: stop transport %q: %w", name, err)
 			}
 		})

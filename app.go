@@ -42,7 +42,10 @@ type App struct {
 type Config struct {
 	Logger     *slog.Logger
 	Transports []Transport
-	// ShutdownTimeout bounds cooperative shutdown. Zero defaults to 30 seconds.
+	// ShutdownTimeout bounds shutdown. Zero defaults to 30 seconds. fw stops
+	// waiting for a hook that ignores its context, and then Start returns
+	// ErrShutdownIncomplete. Only Register and Close, which have no context, can
+	// take longer.
 	ShutdownTimeout time.Duration
 	// FinalizationTimeout caps the shared Finalizer phase. Zero defaults to five
 	// seconds. When finalizers exist, up to half the remaining shutdown budget
@@ -159,7 +162,8 @@ func (a *App) initModules(ctx context.Context) error {
 		a.logger.Info("initializing module", "module", name)
 		a.initializedModules = append(a.initializedModules, mod)
 		deps := a.moduleDeps(mod)
-		if err := a.call("module", string(name), "Init", func() error { return mod.Init(ctx, deps) }); err != nil {
+		init := func(ctx context.Context) error { return mod.Init(ctx, deps) }
+		if err := a.callWithin(ctx, a.shutdownTimeout, "module", string(name), "Init", init); err != nil {
 			return fmt.Errorf("fw: initialize module %q: %w", name, err)
 		}
 	}
@@ -208,8 +212,12 @@ func (a *App) finalizeApplicationServices(ctx context.Context) error {
 			continue
 		}
 		name := svc.Name()
-		if err := a.call("service", name, "Finalize", func() error { return finalizer.Finalize(ctx) }); err != nil {
+		err := a.callWithin(ctx, stopGrace, "service", name, "Finalize", finalizer.Finalize)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("fw: finalize application service %q: %w", name, err))
+		}
+		if errors.Is(err, errHookRunning) {
+			return errors.Join(ErrShutdownIncomplete, errors.Join(errs...))
 		}
 		if err := a.call("service", name, "Close", svc.Close); err != nil {
 			errs = append(errs, fmt.Errorf("fw: close application service %q: %w", name, err))
