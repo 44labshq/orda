@@ -41,9 +41,14 @@ func isLowerLetterOrDigit(character byte) bool {
 	return character >= 'a' && character <= 'z' || character >= '0' && character <= '9'
 }
 
+// validateModulePath checks what go mod init checks. Unlike the path of a
+// dependency, a project's needs no dot: "module shop" is fine.
 func validateModulePath(path string) error {
-	if err := module.CheckPath(path); err != nil {
+	if err := module.CheckImportPath(path); err != nil {
 		return fmt.Errorf("invalid Go module path %q: %w", path, err)
+	}
+	if _, _, ok := module.SplitPathVersion(path); !ok {
+		return fmt.Errorf("invalid Go module path %q: a version at its end must be /v2 or higher", path)
 	}
 	return nil
 }

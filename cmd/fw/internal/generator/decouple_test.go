@@ -153,7 +153,7 @@ func (m *Module) RegisterGRPC(*grpc.Server) {}
 func TestDecoupleModuleRequiresAValidModulePath(t *testing.T) {
 	for _, tt := range []struct{ modulePath, want string }{
 		{"", "module path is required"},
-		{"order-service", "invalid Go module path"},
+		{"order service", "invalid Go module path"},
 		{"example.com/order-service\nreplace evil.invalid => /tmp", "invalid Go module path"},
 	} {
 		t.Run(tt.modulePath, func(t *testing.T) {

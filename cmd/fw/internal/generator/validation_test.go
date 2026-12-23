@@ -22,10 +22,12 @@ func TestValidateProjectName(t *testing.T) {
 }
 
 func TestValidateModulePath(t *testing.T) {
-	if err := validateModulePath("example.com/acme/todo"); err != nil {
-		t.Fatalf("validateModulePath() error = %v", err)
+	for _, path := range []string{"example.com/acme/todo", "todo", "Todo", "acme/todo", "example.com/acme/todo/v2"} {
+		if err := validateModulePath(path); err != nil {
+			t.Errorf("validateModulePath(%q) error = %v", path, err)
+		}
 	}
-	for _, path := range []string{"", "todo", "example.com/acme/../todo", "example.com/acme/todo\nreplace evil.invalid => /tmp"} {
+	for _, path := range []string{"", "example.com/todo/v1", "/todo", "todo app", "-todo", "example.com/acme/../todo", "example.com/acme/todo\nreplace evil.invalid => /tmp"} {
 		if err := validateModulePath(path); err == nil {
 			t.Errorf("validateModulePath(%q) error = nil, want validation error", path)
 		}
