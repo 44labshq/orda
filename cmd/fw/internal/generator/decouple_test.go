@@ -346,9 +346,15 @@ func TestDecoupleCopiesTheModulesProtoFiles(t *testing.T) {
 	copied := map[string]string{
 		"order/v1/order.proto":  "example.com/app/internal/modules/order/pb;orderpb",
 		"order/v1/events.proto": "example.com/app/internal/modules/order/events",
+		"common/v1/money.proto": "example.com/money",
+		"common/v1/unit.proto":  "example.com/unit",
+	}
+	imports := map[string]string{
+		"order/v1/order.proto":  "import \"google/protobuf/empty.proto\";\nimport \"common/v1/money.proto\";\n",
+		"common/v1/money.proto": "import public \"common/v1/unit.proto\";\nimport \"order/v1/order.proto\";\n",
 	}
 	for path, goPackage := range copied {
-		writeFixture(t, filepath.Join("proto", path), proto(goPackage))
+		writeFixture(t, filepath.Join("proto", path), proto(goPackage)+imports[path])
 	}
 	notCopied := []string{"user/v1/user.proto", "orders/v1/orders.proto", "google/api/http.proto", "notes.proto"}
 	writeFixture(t, filepath.Join("proto", notCopied[0]), proto("example.com/app/internal/modules/user/pb"))
@@ -364,11 +370,11 @@ func TestDecoupleCopiesTheModulesProtoFiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadFile(%q) error = %v", path, err)
 		}
-		want := proto(strings.Replace(goPackage, "example.com/app/", "example.com/order-service/", 1))
+		want := proto(strings.Replace(goPackage, "example.com/app/", "example.com/order-service/", 1)) + imports[path]
 		if string(content) != want {
 			t.Errorf("%s = %q, want %q", path, content, want)
 		}
-		if source, err := os.ReadFile(filepath.Join("proto", path)); err != nil || string(source) != proto(goPackage) {
+		if source, err := os.ReadFile(filepath.Join("proto", path)); err != nil || string(source) != proto(goPackage)+imports[path] {
 			t.Errorf("source %s changed: %q, %v", path, source, err)
 		}
 	}

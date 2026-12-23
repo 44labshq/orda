@@ -62,7 +62,7 @@ type decoupledProject struct {
 
 	copied    []*projectFile // the module's Go files, with their imports moved
 	assets    []string       // the paths of its other files
-	protos    []*projectFile // its proto files, with their go_package moved
+	protos    []*projectFile // its proto files, and those that they import
 	standIns  []standIn      // for the modules it imports
 	warnings  []string       // about those with none, or with less than the module
 	generated []*projectFile // cmd/main.go and the modules file
@@ -470,10 +470,11 @@ func detectDeps(files []*projectFile, modPath, own string) ([]string, error) {
 	return slices.Compact(deps), nil
 }
 
-// moduleProtos returns the proto files under proto/ whose go_package is in
-// the module at internal/modules/<dir>, or in one of its packages, with that
-// moved to the new module path, so that fw gen proto can regenerate the
-// module's code in the new project. A project without proto/ has none.
+// moduleProtos returns the proto files under proto/ that fw gen proto needs to
+// regenerate the module's code in the new project. They are the ones whose
+// go_package is in the module at internal/modules/<dir>, or in one of its
+// packages, with that moved to the new module path, and those that they
+// import, as they are. A project without proto/ has none.
 func moduleProtos(dir, modPath, newModPath string) ([]*projectFile, error) {
 	protos, err := readProtos()
 	if errors.Is(err, fs.ErrNotExist) {
@@ -483,8 +484,10 @@ func moduleProtos(dir, modPath, newModPath string) ([]*projectFile, error) {
 		return nil, err
 	}
 	oldRoot, newRoot := moduleImportPath(modPath, dir), moduleImportPath(newModPath, dir)
-	var moved []*projectFile
+	var copied []*projectFile
+	byImport := map[string]*projectFile{} // by the path that others import
 	for _, proto := range protos {
+		byImport[strings.TrimPrefix(filepath.ToSlash(proto.path), "proto/")] = proto
 		importPath := goPackagePath(proto.content)
 		if !underPath(importPath, oldRoot) {
 			continue
@@ -492,7 +495,15 @@ func moduleProtos(dir, modPath, newModPath string) ([]*projectFile, error) {
 		at := goPackagePattern.FindSubmatchIndex(proto.content)
 		newPath := newRoot + strings.TrimPrefix(importPath, oldRoot)
 		proto.content = slices.Concat(proto.content[:at[2]], []byte(newPath), proto.content[at[3]:])
-		moved = append(moved, proto)
+		copied = append(copied, proto)
 	}
-	return moved, nil
+	for i := 0; i < len(copied); i++ {
+		for _, match := range protoImportPattern.FindAllSubmatch(copied[i].content, -1) {
+			imported, ok := byImport[string(match[1])]
+			if ok && !slices.Contains(copied, imported) {
+				copied = append(copied, imported)
+			}
+		}
+	}
+	return copied, nil
 }

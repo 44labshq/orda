@@ -147,6 +147,9 @@ func readProtos() ([]*projectFile, error) {
 // "<import path>" or "<import path>;<package name>".
 var goPackagePattern = regexp.MustCompile(`(?m)^\s*option\s+go_package\s*=\s*"([^";]*)(;[^"]*)?"\s*;`)
 
+// protoImportPattern matches an import in a proto file.
+var protoImportPattern = regexp.MustCompile(`(?m)^\s*import\s+(?:public\s+|weak\s+)?"([^"]+)"\s*;`)
+
 // goPackagePath returns the Go import path in a proto file's go_package
 // option, or "" if it has none.
 func goPackagePath(content []byte) string {
