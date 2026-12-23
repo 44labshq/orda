@@ -10,7 +10,7 @@ import (
 
 // billingModule is a hand-written module whose Service uses what a
 // generated one doesn't: an embedded interface, unnamed, variadic and named
-// parameters, parameters named like what a stub uses, named results,
+// parameters, names that a stub and its receiver would hide, named results,
 // methods without an error result, a generic type, a type from another
 // package under two names, errors made in each way, and types with methods,
 // constants, and what those need.
@@ -62,6 +62,8 @@ const (
 
 const keySize = 4
 
+const c = 3 // currencies
+
 // LimitError says which limit a charge is over.
 type LimitError struct{ Limit Limit }
 
@@ -104,6 +106,7 @@ type Service interface {
 	Archive(context.Context, [keySize]byte) struct{ OK bool }
 	Trust(ctx context.Context, id string) (Level, error)
 	History(ctx context.Context) (Page[Account], error)
+	Rates(context.Context) ([c]Money, error)
 }
 
 // ledger isn't part of the contract.
@@ -320,6 +323,7 @@ replace github.com/charlesonunze/fw => `+root+"\n")
 				"return \"\", *new(time.Time), fmt.Errorf(",
 				"return Page[Account]{}, fmt.Errorf(",
 				"func (c *client) Archive(context.Context, [keySize]byte) struct{ OK bool } {\n\tpanic(fmt.Errorf(",
+				"func (*client) Rates(context.Context) ([c]Money, error) {\n\treturn [c]Money{}, fmt.Errorf(",
 			} {
 				if !strings.Contains(string(client), want) {
 					t.Errorf("billing_client.go missing %q:\n%s", want, client)

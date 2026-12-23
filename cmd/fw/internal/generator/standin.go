@@ -41,7 +41,7 @@ type standInData struct {
 type stubMethod struct {
 	Name      string
 	Doc       string // the doc comment after the name
-	Receiver  string // c, or empty when a parameter is named c
+	Receiver  string // c, or empty where that name is taken
 	Signature string // its parameters and results
 	Body      string
 }
@@ -185,9 +185,13 @@ func (m *moduleSource) stub(method serviceMethod, transportName string) stubMeth
 		stub.Doc = "panics until you write it, as it has no error result to return."
 	}
 
-	// Parameters named like what the body uses would hide it, so they lose
-	// their names, and a parameter named c costs the receiver its name.
+	// Parameters and a receiver named like what the body uses would hide it,
+	// so they lose their names. A parameter named c also costs the receiver
+	// its name.
 	used := identifiers(stub.Body)
+	if used[stub.Receiver] {
+		stub.Receiver = ""
+	}
 	rename := func(name string) string {
 		if name == "c" {
 			stub.Receiver = ""
