@@ -360,6 +360,9 @@ func (e *healthEvaluator) wait(ctx context.Context) error {
 	for component := range e.running {
 		stuck = append(stuck, component.kind+" "+component.name)
 	}
+	if len(stuck) == 0 {
+		return nil
+	}
 	slices.Sort(stuck)
 	return fmt.Errorf("%w: still running: %s", err, strings.Join(stuck, ", "))
 }

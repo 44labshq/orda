@@ -642,6 +642,20 @@ func TestShutdownNamesStuckHealthChecks(t *testing.T) {
 	})
 }
 
+func TestHealthChecksThatEndedAreNotWaitedFor(t *testing.T) {
+	app := New(Config{Logger: discardLogger()})
+	app.RegisterModules(&fakeModule{name: "user", recorder: &eventRecorder{}})
+	markRunning(app)
+	app.evaluateHealth(t.Context())
+	app.health.close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := app.health.wait(ctx); err != nil {
+		t.Errorf("wait() with an ended context and no check running = %v, want nil", err)
+	}
+}
+
 // markRunning makes app count as running, so that its health depends only on
 // its checks. Components must be registered before.
 func markRunning(app *App) {
