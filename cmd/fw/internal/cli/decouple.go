@@ -33,6 +33,7 @@ func newDecoupleCommand() *cobra.Command {
 					return err
 				}
 			}
+			finishOnInterrupt()
 			return generator.DecoupleModule(cmd.OutOrStdout(), moduleName, modPath, cfg)
 		},
 	}

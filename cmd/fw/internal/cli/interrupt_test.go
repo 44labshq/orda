@@ -1,0 +1,74 @@
+package cli
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+)
+
+// TestMain runs fw itself in the processes that runInterrupted starts.
+func TestMain(m *testing.M) {
+	if os.Getenv("RUN_FW") == "" {
+		os.Exit(m.Run())
+	}
+	if Execute() != nil {
+		os.Exit(1)
+	}
+}
+
+// runInterrupted runs fw in a process of its own. The command called fake,
+// which fw starts, is a shell script that interrupts fw, its parent process,
+// as a terminal does on Ctrl-C.
+func runInterrupted(t *testing.T, fake, script string, args ...string) error {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake command is a shell script")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, fake), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, args...)
+	cmd.Env = append(os.Environ(), "RUN_FW=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return cmd.Run()
+}
+
+func TestNewCleansUpAfterCtrlC(t *testing.T) {
+	t.Chdir(t.TempDir())
+	err := runInterrupted(t, "go", "kill -INT $PPID $$\n", "new", "shop", "--module", "example.com/shop")
+	if exit := (*exec.ExitError)(nil); !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Errorf("fw new = %v, want exit status 1", err)
+	}
+	if _, err := os.Lstat("shop"); !os.IsNotExist(err) {
+		t.Errorf("fw new left its directory behind; stat error = %v", err)
+	}
+}
+
+func TestDevWaitsForAirAfterCtrlC(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeCLIFile(t, "go.mod", "module example.com/app\n")
+	if err := runInterrupted(t, "air", "kill -INT $PPID\nsleep 0.3\ntouch stopped\n", "dev"); err != nil {
+		t.Errorf("fw dev = %v", err)
+	}
+	if _, err := os.Lstat("stopped"); err != nil {
+		t.Errorf("fw dev ended before Air did: %v", err)
+	}
+}
+
+func TestDevEndsOnASecondCtrlC(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeCLIFile(t, "go.mod", "module example.com/app\n")
+	start := time.Now()
+	err := runInterrupted(t, "air", "kill -INT $PPID\nsleep 0.3\nkill -INT $PPID\nsleep 5\n", "dev")
+	if elapsed := time.Since(start); err == nil || elapsed > 4*time.Second {
+		t.Errorf("fw dev = %v after %v, want it interrupted at once", err, elapsed)
+	}
+}

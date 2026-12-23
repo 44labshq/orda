@@ -32,6 +32,7 @@ func newProjectCommand() *cobra.Command {
 				}
 			}
 
+			finishOnInterrupt()
 			return generator.NewProject(cmd.OutOrStdout(), projectName, modulePath, router, localFW)
 		},
 	}

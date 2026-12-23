@@ -16,6 +16,7 @@ func newGenerateCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			generator.WarnAboutOtherRelease(cmd.ErrOrStderr(), ".")
+			finishOnInterrupt()
 		},
 	}
 	cmd.AddCommand(newModuleCommand(), newServiceCommand(), newTransportCommand(), newProtoCommand())
