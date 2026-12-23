@@ -56,6 +56,8 @@ func TestEnsureAirConfigCreatesCurrentConfig(t *testing.T) {
 		// Long enough for fw's 30-second shutdown budget.
 		`kill_delay = "35s"`,
 		`send_interrupt = true`,
+		// Templates and queries too, which many apps embed.
+		`include_ext = ["env", "go", "html", "json", "sql", "tmpl", "toml", "tpl", "yaml", "yml"]`,
 	} {
 		if !strings.Contains(config, want) {
 			t.Errorf("generated Air configuration missing %q:\n%s", want, config)

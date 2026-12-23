@@ -19,7 +19,7 @@ tmp_dir = "tmp"
   entrypoint = ["./tmp/main"]
   delay = 1000
   exclude_dir = ["tmp", "vendor", "testdata"]
-  include_ext = ["env", "go", "json", "toml", "yaml", "yml"]
+  include_ext = ["env", "go", "html", "json", "sql", "tmpl", "toml", "tpl", "yaml", "yml"]
   # Air interrupts the app, then waits up to kill_delay for it to exit:
   # fw's 30-second shutdown budget, plus a margin.
   kill_delay = "35s"
