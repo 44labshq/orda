@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // modulesFile lists a project's modules for cmd/main.go to register. fw new
@@ -95,20 +96,47 @@ func modulesFileNames(existing *projectFile, importPath string) (map[string]bool
 	return reserved, nil
 }
 
-// listModule returns the project's modules file with a module added, for the
-// caller to write. The error says why fw can't add it.
-func listModule(importPath, pkg string) (*projectFile, error) {
+// listModule adds a module to the project's modules file. The error says why
+// fw can't.
+func listModule(importPath, pkg string) error {
+	unlock, err := lockModulesFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	file, err := readModulesFile()
 	switch {
 	case err != nil:
-		return nil, err
+		return err
 	case file == nil:
-		return nil, errNoModulesFile
+		return errNoModulesFile
 	case !file.mode.IsRegular():
-		return nil, errors.New("it isn't a regular file")
+		return errors.New("it isn't a regular file")
 	}
-	file.content, err = addToModulesFile(file.content, importPath, pkg)
-	return file, err
+	content, err := addToModulesFile(file.content, importPath, pkg)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(file.path, content, file.mode.Perm())
+}
+
+// lockModulesFile keeps commands that run at the same time from overwriting
+// each other's change to the modules file. It waits up to two seconds for the
+// others.
+func lockModulesFile() (unlock func(), err error) {
+	lock := modulesFile + ".lock"
+	for range 200 {
+		err := writeFileExclusive(lock, nil, 0o600)
+		if err == nil {
+			return func() { os.Remove(lock) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("another fw command is changing it, or was stopped while it did: if none is running, delete %s", lock)
 }
 
 // printRegistration says how to register a module by hand, when unlisted says

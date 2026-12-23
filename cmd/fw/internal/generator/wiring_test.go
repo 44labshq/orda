@@ -3,6 +3,7 @@ package generator
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"go/format"
 	"go/parser"
 	"go/token"
@@ -12,7 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 )
 
 func TestModulesFileContentIsFormatted(t *testing.T) {
@@ -78,6 +81,57 @@ func All() []fw.Module {
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("modules.go permissions = %o, want 600", info.Mode().Perm())
 	}
+}
+
+func TestModulesFileListsModulesMadeAtTheSameTime(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFixture(t, modulesFile, modulesFileContent)
+	var want []string
+	var commands sync.WaitGroup
+	for i := range 16 {
+		name := fmt.Sprintf("module%d", i)
+		want = append(want, name+".New()")
+		commands.Go(func() {
+			if err := NewModule(io.Discard, name, "example.com/app", ModuleConfig{Transport: ModuleTransportNone}); err != nil {
+				t.Errorf("NewModule(%q) error = %v", name, err)
+			}
+		})
+	}
+	commands.Wait()
+
+	content, err := os.ReadFile(modulesFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list := readModulesList(t, content)
+	slices.Sort(list)
+	slices.Sort(want)
+	if !slices.Equal(list, want) {
+		t.Errorf("modules.go lists %v, want %v", list, want)
+	}
+	if _, err := os.Lstat(modulesFile + ".lock"); !os.IsNotExist(err) {
+		t.Errorf("the lock is still there; stat error = %v", err)
+	}
+}
+
+func TestNewModuleExplainsALockThatWasLeftBehind(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFixture(t, modulesFile, modulesFileContent)
+	writeFixture(t, modulesFile+".lock", "")
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		if err := NewModule(&output, "user", "example.com/app", ModuleConfig{Router: routerChi}); err != nil {
+			t.Fatalf("NewModule() error = %v", err)
+		}
+		for _, want := range []string{
+			"if none is running, delete " + modulesFile + ".lock. Add it by hand:",
+			"  user.New(),",
+		} {
+			if !strings.Contains(output.String(), want) {
+				t.Errorf("output is missing %q:\n%s", want, output.String())
+			}
+		}
+	})
 }
 
 func TestNewModuleLeavesAModulesFileThatListsIt(t *testing.T) {

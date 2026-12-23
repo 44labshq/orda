@@ -63,10 +63,6 @@ func NewModule(w io.Writer, name, modPath string, config ModuleConfig) (err erro
 		}
 	}
 
-	// If fw can't add the module to the modules file, unlisted says why.
-	importPath := moduleImportPath(modPath, n.Dir)
-	modules, unlisted := listModule(importPath, n.Package)
-
 	base := moduleDir(n.Dir)
 	if err := validateLocalDirectoryPath(filepath.Dir(base)); err != nil {
 		return err
@@ -84,11 +80,11 @@ func NewModule(w io.Writer, name, modPath string, config ModuleConfig) (err erro
 		}
 		defer removeProtoOnError(proto.path, &err)
 	}
+	// If fw can't add the module to the modules file, unlisted says why.
+	importPath := moduleImportPath(modPath, n.Dir)
+	unlisted := listModule(importPath, n.Package)
 	if unlisted == nil {
-		if err := writeFileAtomic(modules.path, modules.content, modules.mode.Perm()); err != nil {
-			return err
-		}
-		fmt.Fprintf(w, "  update %s\n", modules.path)
+		fmt.Fprintf(w, "  update %s\n", modulesFile)
 	}
 	if transport == ModuleTransportGRPC {
 		requireGRPCTransport(w)
