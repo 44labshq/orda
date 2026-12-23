@@ -85,6 +85,18 @@ func pascalWords(words []string) string {
 	return result.String()
 }
 
+// PBName returns Pascal as protoc-gen-go writes it in the names it generates,
+// where a letter after a digit is a capital: K8sCluster becomes K8SCluster.
+func (n names) PBName() string {
+	name := []byte(n.Pascal)
+	for i := 1; i < len(name); i++ {
+		if name[i-1] >= '0' && name[i-1] <= '9' && name[i] >= 'a' && name[i] <= 'z' {
+			name[i] -= 'a' - 'A'
+		}
+	}
+	return string(name)
+}
+
 // moduleDir returns the path of a module's directory, dir, in its project.
 func moduleDir(dir string) string {
 	return filepath.Join("internal", "modules", dir)

@@ -236,3 +236,22 @@ func TestTypeWords(t *testing.T) {
 		}
 	}
 }
+
+// protoc-gen-go wrote the names on the right for messages called like those on
+// the left.
+func TestPBName(t *testing.T) {
+	for pascal, want := range map[string]string{
+		"User":       "User",
+		"S3":         "S3",
+		"OAuth2App":  "OAuth2App",
+		"B2b":        "B2B",
+		"K8sCluster": "K8SCluster",
+		"I18n":       "I18N",
+		"A1b2c3":     "A1B2C3",
+		"Mp3file":    "Mp3File",
+	} {
+		if got := (names{Pascal: pascal}).PBName(); got != want {
+			t.Errorf("PBName() of %s = %s, want %s", pascal, got, want)
+		}
+	}
+}
