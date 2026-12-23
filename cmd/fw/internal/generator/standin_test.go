@@ -400,6 +400,8 @@ type Basket struct {
 
 func (b *Basket) Audit() { audit.Log(b.Owner.ID) }
 
+func (b *Basket) Summary() string { return b.toRecord().Text }
+
 func (b *Basket) toRecord() audit.Record { return audit.Record{} }
 
 func (b *Basket) OwnerID() string { return b.Owner.ID }
@@ -426,14 +428,15 @@ func owner(b *basket.Basket) *user.User { return b.Owner }
 	}
 	for _, want := range []string{
 		"  warn   the stand-in for basket has no Basket.Audit: it uses example.com/app/internal/audit\n",
+		"  warn   the stand-in for basket has no Basket.Summary: it uses Basket.toRecord, which can't be copied: it uses example.com/app/internal/audit\n",
 		"  warn   the stand-in for basket has no Kind.Valid: it uses kinds, which has no initial value\n",
 	} {
 		if !strings.Contains(summary.String(), want) {
 			t.Errorf("summary missing %q:\n%s", want, summary.String())
 		}
 	}
-	if warnings := strings.Count(summary.String(), "warn"); warnings != 2 {
-		t.Errorf("summary has %d warnings, want 2:\n%s", warnings, summary.String())
+	if warnings := strings.Count(summary.String(), "warn"); warnings != 3 {
+		t.Errorf("summary has %d warnings, want 3:\n%s", warnings, summary.String())
 	}
 	content, err := os.ReadFile(filepath.Join("output", "internal", "modules", "basket", "basket_service.go"))
 	if err != nil {

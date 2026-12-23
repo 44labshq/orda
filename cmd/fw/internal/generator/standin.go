@@ -96,7 +96,7 @@ func newStandIn(dir, transport string, lacks func(importPath string) bool) (stan
 	}
 	data.EnvVar = envVar(data.Display, suffix)
 	for _, method := range methods {
-		_, used := m.uses(method.file, method.typ)
+		_, used, _ := m.uses(method.file, method.typ)
 		for _, name := range used {
 			if err := imports.add(method.file, name); err != nil {
 				return standIn{}, err

@@ -52,7 +52,7 @@ func (m *moduleSource) constName() string {
 // its comments, and they keep their order in the module.
 //
 // lacks reports whether the new project lacks a package. leftOut says which
-// exported methods the types lost because of that, and why.
+// exported methods the types lost, and why.
 func (m *moduleSource) contract(lacks func(importPath string) bool) (file *projectFile, leftOut []string, err error) {
 	if _, ok := m.types["Service"]; !ok {
 		return nil, nil, errors.New("it has no Service interface")
@@ -60,7 +60,7 @@ func (m *moduleSource) contract(lacks func(importPath string) bool) (file *proje
 	if _, ok := m.interfaceNamed("Service"); !ok {
 		return nil, nil, errors.New("its Service is not an interface")
 	}
-	c := &contractCopy{module: m, copied: map[ast.Node]bool{}, imports: importSet{}}
+	c := &contractCopy{module: m, copied: map[ast.Node]bool{}, imports: importSet{}, lost: map[string]error{}}
 	err = c.add("Service")
 	for file, decl := range m.declarations() {
 		if general, ok := decl.(*ast.GenDecl); ok && general.Tok == token.VAR {
@@ -76,17 +76,31 @@ func (m *moduleSource) contract(lacks func(importPath string) bool) (file *proje
 	}
 
 	c.lacks = lacks
-	for _, name := range slices.Sorted(maps.Keys(m.decls)) {
-		// An exported error type, such as LimitError, comes with its method.
-		if receiver, method, _ := strings.Cut(name, "."); method == "Error" && ast.IsExported(receiver) {
-			_ = c.try(name)
+	needed := c.clone()
+	// What uses a method that can't be copied has to go too, and by then it may
+	// be in the copy. So this starts again until it loses no more methods.
+	for again := true; again; {
+		c, leftOut, again = needed.clone(), nil, false
+		for _, name := range slices.Sorted(maps.Keys(m.decls)) {
+			// An exported error type, such as LimitError, comes with its method.
+			if receiver, method, _ := strings.Cut(name, "."); method == "Error" && ast.IsExported(receiver) {
+				_ = c.try(name)
+			}
 		}
-	}
-	for i := 0; i < len(c.types); i++ {
-		for _, name := range m.members[c.types[i]] {
-			_, method, _ := strings.Cut(name, ".")
-			if err := c.try(name); err != nil && ast.IsExported(method) {
-				leftOut = append(leftOut, fmt.Sprintf("%s: %v", name, err))
+		for i := 0; i < len(c.types); i++ {
+			for _, name := range m.members[c.types[i]] {
+				err := c.try(name)
+				if err == nil {
+					continue
+				}
+				_, method, isMethod := strings.Cut(name, ".")
+				if isMethod && c.lost[method] == nil {
+					c.lost[method] = fmt.Errorf("it uses %s, which can't be copied: %w", name, err)
+					again = true
+				}
+				if ast.IsExported(method) {
+					leftOut = append(leftOut, fmt.Sprintf("%s: %v", name, err))
+				}
 			}
 		}
 	}
@@ -121,6 +135,7 @@ type contractCopy struct {
 	types   []string          // the types among them
 	imports importSet
 	lacks   func(importPath string) bool // nil while adding what it can't do without
+	lost    map[string]error             // by the name of a method that can't be copied, why its users can't
 }
 
 // add adds the declaration of name and everything that it uses.
@@ -142,12 +157,17 @@ func (c *contractCopy) add(name string) error {
 			return fmt.Errorf("it uses %s, which has no initial value", name)
 		}
 	}
-	declared, imported := c.module.uses(d.file, node)
+	declared, imported, selected := c.module.uses(d.file, node)
 	for _, name := range imported {
 		if spec, err := d.file.importFor(name); err == nil && c.lacks != nil && c.lacks(spec.path) {
 			return fmt.Errorf("it uses %s", spec.path)
 		}
 		if err := c.imports.add(d.file, name); err != nil {
+			return err
+		}
+	}
+	for _, name := range selected {
+		if err := c.lost[name]; err != nil {
 			return err
 		}
 	}
@@ -161,13 +181,19 @@ func (c *contractCopy) add(name string) error {
 
 // try adds the declaration of name and everything that it uses, or nothing.
 func (c *contractCopy) try(name string) error {
-	before := *c
-	before.copied, before.imports = maps.Clone(c.copied), maps.Clone(c.imports)
+	before := c.clone()
 	err := c.add(name)
 	if err != nil {
-		*c = before
+		*c = *before
 	}
 	return err
+}
+
+// clone returns a copy of c that adding to c doesn't change, apart from lost.
+func (c *contractCopy) clone() *contractCopy {
+	clone := *c
+	clone.copied, clone.imports = maps.Clone(c.copied), maps.Clone(c.imports)
+	return &clone
 }
 
 // declText returns the source of decl with its doc comment.
@@ -331,9 +357,9 @@ func fieldTypes(fields *ast.FieldList) []ast.Expr {
 }
 
 // uses returns the names that node, in file, uses: those that the module's
-// package declares, and those of imports. It leaves out local names, and what
-// follows a dot.
-func (m *moduleSource) uses(file *projectFile, node ast.Node) (declared, imported []string) {
+// package declares, those of imports, and those that select a method or field.
+// It leaves out local names, and what it uses of an import.
+func (m *moduleSource) uses(file *projectFile, node ast.Node) (declared, imported, selected []string) {
 	isDeclared := func(ident *ast.Ident) bool {
 		// The parser resolves names within a file: one from another file has no
 		// object, and a local one has an object that isn't the file's.
@@ -357,6 +383,7 @@ func (m *moduleSource) uses(file *projectFile, node ast.Node) (declared, importe
 			if x, ok := node.X.(*ast.Ident); ok && x.Obj == nil && !isDeclared(x) {
 				imported = append(imported, x.Name)
 			} else {
+				selected = append(selected, node.Sel.Name)
 				ast.Inspect(node.X, visit)
 			}
 			return false
@@ -374,7 +401,7 @@ func (m *moduleSource) uses(file *projectFile, node ast.Node) (declared, importe
 		return true
 	}
 	ast.Inspect(node, visit)
-	return declared, imported
+	return declared, imported, selected
 }
 
 // importSet holds the imports of a generated file, by the name the file
