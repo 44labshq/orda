@@ -194,6 +194,9 @@ func TestDecoupleDoesNotWarnForSelfContainedModule(t *testing.T) {
 	if strings.Contains(output, "warn") || strings.Contains(output, "source-project imports") {
 		t.Fatalf("unexpected diagnostic for self-contained module:\n%s", output)
 	}
+	if want := "  1. Copy what this project's cmd/main.go sets up, such as authentication middleware"; !strings.Contains(output, want) {
+		t.Errorf("summary missing %q:\n%s", want, output)
+	}
 }
 
 // TestDecoupleIntoTheSourcesModulePath checks a new module path inside the

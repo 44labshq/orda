@@ -257,6 +257,7 @@ func (p *decoupledProject) report(w io.Writer) {
 	if len(missing) > 0 {
 		steps = append(steps, "Add what the lines listed above use to the stand-ins, or change those lines.")
 	}
+	steps = append(steps, "Copy what this project's cmd/main.go sets up, such as authentication middleware, TLS and limits: the new service starts without it.")
 	build := fmt.Sprintf("cd %s && go mod tidy && go build ./...", p.Output)
 	if inWorkspace() {
 		build = fmt.Sprintf("go work use %s && %s", p.Output, build)
