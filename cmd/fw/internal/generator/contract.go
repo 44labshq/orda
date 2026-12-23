@@ -250,24 +250,7 @@ func isSentinelError(file *projectFile, spec *ast.ValueSpec) bool {
 			return false
 		}
 		call, ok := spec.Values[i].(*ast.CallExpr)
-		if !ok {
-			return false
-		}
-		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return false
-		}
-		qualifier, ok := selector.X.(*ast.Ident)
-		if !ok {
-			return false
-		}
-		imported, err := file.importFor(qualifier.Name)
-		if err != nil {
-			return false
-		}
-		newError := imported.path == "errors" && selector.Sel.Name == "New"
-		wrappedError := imported.path == "fmt" && selector.Sel.Name == "Errorf"
-		if !newError && !wrappedError {
+		if !ok || !file.refersTo(call.Fun, "errors", "New") && !file.refersTo(call.Fun, "fmt", "Errorf") {
 			return false
 		}
 	}
@@ -330,10 +313,8 @@ func (m *moduleSource) serviceMethods() ([]serviceMethod, error) {
 					continue
 				}
 			case *ast.SelectorExpr:
-				if qualifier, ok := embedded.X.(*ast.Ident); ok && embedded.Sel.Name == "Service" {
-					if imported, err := decl.file.importFor(qualifier.Name); err == nil && imported.path == fwImportPath {
-						continue
-					}
+				if decl.file.refersTo(embedded, fwImportPath, "Service") {
+					continue
 				}
 			}
 			return fmt.Errorf("its Service embeds %s, whose methods fw can't read", decl.file.text(field.Type.Pos(), field.Type.End()))
@@ -487,4 +468,19 @@ func (f *projectFile) importFor(name string) (importSpec, error) {
 		return guesses[0], nil
 	}
 	return importSpec{}, fmt.Errorf("%s uses %s, but fw can't tell which import that is", filepath.Base(f.path), name)
+}
+
+// refersTo reports whether expr is a name of the package at importPath, such
+// as errors.New.
+func (f *projectFile) refersTo(expr ast.Expr, importPath, name string) bool {
+	selector, ok := expr.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != name {
+		return false
+	}
+	qualifier, ok := selector.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	imported, err := f.importFor(qualifier.Name)
+	return err == nil && imported.path == importPath
 }

@@ -433,16 +433,7 @@ func takesTransport(file *projectFile, method *ast.FuncType, transport, router s
 	case router == routerGin:
 		path, name = "github.com/gin-gonic/gin", "IRouter"
 	}
-	selector, ok := parameter.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != name {
-		return false
-	}
-	qualifier, ok := selector.X.(*ast.Ident)
-	if !ok {
-		return false
-	}
-	imported, err := file.importFor(qualifier.Name)
-	return err == nil && imported.path == path
+	return file.refersTo(parameter, path, name)
 }
 
 // detectDeps returns the modules whose package one of files imports, such as
