@@ -18,9 +18,6 @@ func newDecoupleCommand() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			moduleName := args[0]
-			if err := cfg.Check(); err != nil {
-				return err
-			}
 			modPath, err := projectModulePath()
 			if err != nil {
 				return err
@@ -28,6 +25,9 @@ func newDecoupleCommand() *cobra.Command {
 			generator.WarnAboutOtherRelease(cmd.ErrOrStderr(), ".")
 
 			if cfg.ModulePath == "" {
+				if err := cfg.Check(moduleName); err != nil {
+					return err
+				}
 				prompt := fmt.Sprintf("Go module path for the %s service (e.g. %s): ", moduleName, exampleServicePath(modPath, moduleName))
 				if cfg.ModulePath, err = promptModulePath(cmd, prompt); err != nil {
 					return err

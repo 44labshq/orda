@@ -26,13 +26,10 @@ type DecoupleConfig struct {
 	LocalFW    string // a local fw checkout to build against, if any
 }
 
-// Check reports a port or a transport that DecoupleModule would refuse, so
-// that the CLI can say so before it asks for the module path.
-func (cfg DecoupleConfig) Check() error {
-	if cfg.Transport != ModuleTransportHTTP && cfg.Transport != ModuleTransportGRPC {
-		return fmt.Errorf("unsupported transport %q: use http or grpc", cfg.Transport)
-	}
-	return validatePort(cfg.Port)
+// Check reports what DecoupleModule would refuse, apart from the module path,
+// so that the CLI can say so before it asks for one.
+func (cfg DecoupleConfig) Check(name string) error {
+	return (&decoupledProject{DecoupleConfig: cfg}).resolve(name)
 }
 
 // DecoupleModule generates a standalone project for the module name of the
@@ -41,6 +38,12 @@ func (cfg DecoupleConfig) Check() error {
 func DecoupleModule(w io.Writer, name, modPath string, cfg DecoupleConfig) error {
 	p := &decoupledProject{DecoupleConfig: cfg, source: modPath}
 	if err := p.resolve(name); err != nil {
+		return err
+	}
+	if p.ModulePath == "" {
+		return errors.New("the new service's module path is required: pass --module")
+	}
+	if err := validateModulePath(p.ModulePath); err != nil {
 		return err
 	}
 	if err := p.plan(); err != nil {
@@ -72,13 +75,10 @@ type decoupledProject struct {
 // resolve finds the module that name refers to, and fills in the router and
 // the output directory. It refuses what fw can't decouple.
 func (p *decoupledProject) resolve(name string) (err error) {
-	if err := p.Check(); err != nil {
-		return err
+	if p.Transport != ModuleTransportHTTP && p.Transport != ModuleTransportGRPC {
+		return fmt.Errorf("unsupported transport %q: use http or grpc", p.Transport)
 	}
-	if p.ModulePath == "" {
-		return errors.New("the new service's module path is required: pass --module")
-	}
-	if err := validateModulePath(p.ModulePath); err != nil {
+	if err := validatePort(p.Port); err != nil {
 		return err
 	}
 	if p.Transport == ModuleTransportGRPC {

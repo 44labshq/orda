@@ -25,14 +25,10 @@ type projectData struct {
 	Port       string // the listen address, e.g. ":8080"
 }
 
-// NewProject scaffolds a runnable project using the selected router adapter.
-// If localFWPath is non-empty, replace directives point to the local framework
-// and adapter modules.
-func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err error) {
+// CheckNewProject reports what NewProject would refuse, apart from the module
+// path, so that the CLI can say so before it asks for one.
+func CheckNewProject(name, router, localFWPath string) error {
 	if err := validateProjectName(name); err != nil {
-		return err
-	}
-	if err := validateModulePath(modulePath); err != nil {
 		return err
 	}
 	if err := validateRouter(router); err != nil {
@@ -42,6 +38,19 @@ func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err 
 		if err := checkLocalFW(localFWPath, router); err != nil {
 			return err
 		}
+	}
+	return checkAbsent(name, fmt.Errorf("%s already exists", name))
+}
+
+// NewProject scaffolds a runnable project using the selected router adapter.
+// If localFWPath is non-empty, replace directives point to the local framework
+// and adapter modules.
+func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err error) {
+	if err := CheckNewProject(name, router, localFWPath); err != nil {
+		return err
+	}
+	if err := validateModulePath(modulePath); err != nil {
+		return err
 	}
 	const port = "8080"
 	main, err := render(filepath.Join(name, "cmd", "main.go"), projectMainTmpl, projectData{
