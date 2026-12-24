@@ -71,8 +71,8 @@ type Stopper interface {
 // while all other resources stop and close, such as telemetry exporters.
 // Finalize runs after final lifecycle logs and before Close, instead of a Stop
 // method, and must honor ctx.
-// Finalizers share a timeout within the overall shutdown budget. Close must
-// return promptly; it has no context and cannot be interrupted by fw.
+// Finalizers share a timeout within the overall shutdown budget, which also
+// covers their Close.
 // Declared dependencies needed during finalization must also be Finalizers.
 // Finalize and Close are skipped when shutdown aborts with active or uncertain work.
 type Finalizer interface {

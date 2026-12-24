@@ -56,8 +56,8 @@
 //  3. The modules close, and then the application services, in the same order.
 //     A service that is a [Finalizer] closes last.
 //
-// If something doesn't stop in time, fw closes nothing, because it may still be
-// in use, and Start returns an error that matches [ErrShutdownIncomplete].
+// If something doesn't stop or close in time, fw leaves everything open that it
+// may still use, and Start returns an error that matches [ErrShutdownIncomplete].
 //
 // fw checks the health of application services and closes them. A module does
 // both for the services that it registers, in its own Health and Close.

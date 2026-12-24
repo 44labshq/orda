@@ -204,19 +204,23 @@ func TestShutdownAbortsStopErrors(t *testing.T) {
 	}
 }
 
-// A hook that ignores its context may never return, so fw stops waiting for it.
+// A hook may never return, so fw stops waiting for it.
 func TestShutdownLeavesAStuckHookBehind(t *testing.T) {
 	const timeout = 10 * time.Second
 	for hook, want := range map[string]struct {
 		err  string
 		wait time.Duration
 	}{
+		"register":          {`fw: register module "user"`, timeout},
 		"init":              {`fw: initialize module "user"`, timeout},
 		"prepare":           {`fw: prepare transport "http"`, timeout},
 		"stop transport":    {`fw: stop transport "http"`, timeout + stopGrace},
 		"stop module":       {`fw: stop module "user"`, timeout + stopGrace},
 		"stop service":      {`fw: stop application service "river"`, timeout + stopGrace},
+		"close module":      {`fw: close module "user"`, timeout + stopGrace},
+		"close service":     {`fw: close application service "river"`, timeout + stopGrace},
 		"finalize services": {`fw: finalize application service "traces"`, timeout + stopGrace},
+		"close finalizer":   {`fw: close application service "traces"`, timeout + stopGrace},
 	} {
 		t.Run(hook, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -232,7 +236,10 @@ func TestShutdownLeavesAStuckHookBehind(t *testing.T) {
 				module := &fakeModule{name: "user", recorder: recorder}
 				service := &fakeService{name: "river", recorder: recorder}
 				traces := &fakeFinalizer{fakeService: fakeService{name: "traces", recorder: recorder}}
+				stuckClose := func() error { return stuck(t.Context()) }
 				switch hook {
+				case "register":
+					module.register = func(*Deps) error { return stuck(t.Context()) }
 				case "init":
 					module.init = func(ctx context.Context, _ *Deps) error { return stuck(ctx) }
 				case "prepare":
@@ -243,8 +250,14 @@ func TestShutdownLeavesAStuckHookBehind(t *testing.T) {
 					module.stop = stuck
 				case "stop service":
 					service.stop = stuck
+				case "close module":
+					module.close = stuckClose
+				case "close service":
+					service.close = stuckClose
 				case "finalize services":
 					traces.finalize = stuck
+				case "close finalizer":
+					traces.close = stuckClose
 				}
 				app := New(Config{
 					Logger:          discardLogger(),
@@ -253,7 +266,7 @@ func TestShutdownLeavesAStuckHookBehind(t *testing.T) {
 				})
 				registerService(t, app, &fakeFinalizer{fakeService: fakeService{name: "logs", recorder: recorder}})
 				registerService(t, app, service)
-				if hook == "finalize services" {
+				if hook == "finalize services" || hook == "close finalizer" {
 					registerService(t, app, traces)
 				}
 				app.RegisterModules(module)
@@ -277,15 +290,17 @@ func TestShutdownLeavesAStuckHookBehind(t *testing.T) {
 				if late := recorder.snapshot(); len(late) != len(events) {
 					t.Errorf("events after Start returned: %v", late[len(events):])
 				}
-				if hook == "finalize services" {
-					for _, event := range []string{"close service traces", "finalize service logs", "close service logs"} {
-						if eventIndex(events, event) >= 0 {
-							t.Errorf("%s, although a finalizer was still running", event)
-						}
-					}
-					return
+				last := map[string]string{
+					"close module":      "close module user",
+					"close service":     "close service river",
+					"finalize services": "finalize service traces",
+					"close finalizer":   "close service traces",
+				}[hook]
+				if last == "" {
+					assertNoShutdownCleanup(t, events)
+				} else if got := events[len(events)-1]; got != last {
+					t.Errorf("fw went on with %q, although %q was still running", got, last)
 				}
-				assertNoShutdownCleanup(t, events)
 			})
 		})
 	}

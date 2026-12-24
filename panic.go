@@ -61,8 +61,8 @@ func (a *App) call(kind, name, hook string, fn func() error) error {
 	return <-a.start(kind, name, hook, fn)
 }
 
-// callWithin is call for a hook that has a context. It returns errHookRunning
-// if the hook ignores that context and is still running grace after its end.
+// callWithin is call for a hook that has to end. It returns errHookRunning if
+// the hook is still running grace after the end of ctx.
 func (a *App) callWithin(ctx context.Context, grace time.Duration, kind, name, hook string, fn func(context.Context) error) error {
 	ended := a.start(kind, name, hook, func() error { return fn(ctx) })
 	select {
@@ -76,6 +76,11 @@ func (a *App) callWithin(ctx context.Context, grace time.Duration, kind, name, h
 	case <-time.After(grace):
 		return fmt.Errorf("%w: %w", errHookRunning, ctx.Err())
 	}
+}
+
+// callClose is callWithin for a Close method.
+func (a *App) callClose(ctx context.Context, kind, name string, closeFn func() error) error {
+	return a.callWithin(ctx, stopGrace, kind, name, "Close", func(context.Context) error { return closeFn() })
 }
 
 // start runs a hook on its own goroutine, so that one that never returns, or

@@ -59,8 +59,8 @@ func (a *App) Start(ctx context.Context) error {
 		return a.shutdownStartup(trigger, nil, nil)
 	}
 
-	if err := a.registerModules(); err != nil {
-		return a.shutdownStartup(shutdownTrigger{cause: err}, err, nil)
+	if err := a.registerModules(runtimeCtx); err != nil {
+		return a.endStartup(ctx, runtimeCtx, err, nil)
 	}
 	if trigger, ok := a.pendingShutdown(ctx); ok {
 		return a.shutdownStartup(trigger, nil, nil)
@@ -201,8 +201,8 @@ func (a *App) waitForShutdown(parent context.Context, failures <-chan error) shu
 	return trigger
 }
 
-// endStartup shuts down after Init or Prepare returned err. A hook that only
-// reports that a shutdown interrupted it hasn't failed.
+// endStartup shuts down after Register, Init or Prepare returned err. A hook
+// that only reports that a shutdown interrupted it hasn't failed.
 func (a *App) endStartup(parent, runtimeCtx context.Context, err error, transports []Transport) error {
 	trigger, ok := a.pendingShutdown(parent)
 	if !ok {
@@ -297,7 +297,10 @@ func cancellationError(ctx context.Context, err error) bool {
 
 // finish closes everything once all work has stopped.
 func (a *App) finish(ctx context.Context, err error) error {
-	err = errors.Join(err, a.closeResources())
+	err = errors.Join(err, a.closeResources(ctx))
+	if errors.Is(err, errHookRunning) {
+		return a.abortShutdown(err)
+	}
 	a.transition(appStateClosed)
 
 	if a.finalizationTimeout > 0 { // setup refuses a negative one, but shutdown still runs
