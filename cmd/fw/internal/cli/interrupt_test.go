@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-	"time"
 )
 
 // TestMain runs fw itself in the processes that runInterrupted starts.
@@ -71,9 +70,11 @@ func TestDevStopsAirAndWaitsForIt(t *testing.T) {
 func TestDevEndsOnASecondCtrlC(t *testing.T) {
 	t.Chdir(t.TempDir())
 	writeCLIFile(t, "go.mod", "module example.com/app\n")
-	start := time.Now()
-	err := runInterrupted(t, "air", "trap '' INT\nkill -INT $PPID\nsleep 0.3\nkill -INT $PPID\nsleep 5\n", "dev")
-	if elapsed := time.Since(start); err == nil || elapsed > 4*time.Second {
-		t.Errorf("fw dev = %v after %v, want it interrupted at once", err, elapsed)
+	err := runInterrupted(t, "air", "trap '' INT\nkill -INT $PPID\nsleep 1\nkill -INT $PPID\nsleep 5\ntouch ended\n", "dev")
+	if err == nil {
+		t.Error("fw dev = nil, want it interrupted")
+	}
+	if _, err := os.Lstat("ended"); !os.IsNotExist(err) {
+		t.Errorf("fw dev waited for Air after a second Ctrl-C; stat error = %v", err)
 	}
 }
