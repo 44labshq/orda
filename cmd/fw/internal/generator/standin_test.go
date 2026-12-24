@@ -212,6 +212,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charlesonunze/fw"
 )
@@ -246,6 +247,7 @@ func TestStandIn(t *testing.T) {
 	if err := module.Health(t.Context()); err != nil {
 		t.Errorf("Health() error = %v", err)
 	}
+	TIMEOUT
 	if err := module.Close(); err != nil {
 		t.Errorf("Close() error = %v", err)
 	}
@@ -265,6 +267,24 @@ replace github.com/charlesonunze/fw => `+root+"\n")
 			address, suffix := "http://localhost:1", "_URL"
 			if transport == "grpc" {
 				address, suffix = "localhost:1", "_ADDR"
+			}
+			// A service that hangs must not hang the ones that call it.
+			timeout := `if got := service.(*client).http.Timeout; got != 10*time.Second {
+		t.Errorf("requests time out after %v, want 10 seconds", got)
+	}`
+			if transport == "grpc" {
+				timeout = `conn := service.(*client).conn
+	conn.Connect() // it has a config once it has looked up the address
+	var timeout *time.Duration
+	for range 500 {
+		if timeout = conn.GetMethodConfig("/any.v1.Service/Method").Timeout; timeout != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if timeout == nil || *timeout != 10*time.Second {
+		t.Errorf("calls time out after %v, want 10 seconds", timeout)
+	}`
 			}
 			for _, dep := range []struct{ dir, call, extra string }{
 				{"user", `_, err = service.GetByID(t.Context(), "1")`, ""},
@@ -299,6 +319,7 @@ replace github.com/charlesonunze/fw => `+root+"\n")
 					"ENV", strings.ToUpper(dep.dir)+suffix,
 					"ADDRESS", address,
 					"CALL", dep.call,
+					"TIMEOUT", timeout,
 					"EXTRA", dep.extra,
 				).Replace(standInTest)
 				writeFixture(t, filepath.Join(workspace, "internal", "modules", dep.dir, "standin_test.go"), test)

@@ -416,9 +416,13 @@ type client struct {
 
 // NewClient creates a Service that calls the {{ .Display }} service at addr, such
 // as localhost:9090, over TLS with the system's root certificates. It
-// connects on the first call.
+// connects on the first call. Each call times out after 10 seconds.
 func NewClient(addr string) (Service, error) {
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(nil, "")))
+	conn, err := grpc.NewClient(
+		addr,
+		grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(nil, "")),
+		grpc.WithDefaultServiceConfig(` + "`" + `{"methodConfig": [{"name": [{}], "timeout": "10s"}]}` + "`" + `),
+	)
 	if err != nil {
 		return nil, err
 	}
