@@ -60,6 +60,11 @@
 // If something doesn't stop or close in time, fw leaves everything open that it
 // may still use, and Start returns an error that matches [ErrShutdownIncomplete].
 //
+// A transport closes its port at once, but a load balancer goes on sending
+// requests there until it notices. To lose none of them in a deploy, take the
+// application out of the load balancer first, and stop it a few seconds later.
+// In Kubernetes, a preStop hook that sleeps does this.
+//
 // fw calls these hooks on modules and application services, and not on the
 // services that a module registers. What they need, the module does in its own
 // Run, Stop, Health and Close.

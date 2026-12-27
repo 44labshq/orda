@@ -63,6 +63,11 @@ type Middleware func(http.Handler) http.Handler
 // When the application stops, requests have half of its shutdown time to
 // finish. The transport then cancels the contexts of those that still run, so
 // that a stream can't keep the application from closing its database.
+//
+// It can't wait for a handler that takes over its connection, as one for
+// WebSockets does. It only cancels the context of that request, once the others
+// are done. So the module has to close these connections in its own Stop, and
+// wait there for the handlers to return: the database is still open then.
 type Config struct {
 	Name       string
 	Addr       string
