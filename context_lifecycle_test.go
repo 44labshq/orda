@@ -553,36 +553,53 @@ func TestStartupStopFailureSkipsFinalization(t *testing.T) {
 	})
 }
 
-func TestStopCancellationReachesFinalizer(t *testing.T) {
+// Only the deadline of Stop's context limits the shutdown.
+func TestCancellingStopDoesNotBreakOffShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		recorder := &eventRecorder{}
-		finalizeStarted := make(chan struct{})
+		stopping, release := make(chan struct{}), make(chan struct{})
 		app := New(Config{Logger: discardLogger()})
-		registerService(t, app, &fakeFinalizer{
-			fakeService: fakeService{name: "observability", recorder: recorder},
-			finalize: func(ctx context.Context) error {
-				close(finalizeStarted)
-				<-ctx.Done()
-				return ctx.Err()
-			},
-		})
+		registerService(t, app, &fakeService{name: "river", recorder: recorder, stop: func(ctx context.Context) error {
+			close(stopping)
+			<-release
+			return ctx.Err()
+		}})
 		startDone := make(chan error, 1)
 		go func() { startDone <- app.Start(t.Context()) }()
 		synctest.Wait()
 		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
 		stopDone := make(chan error, 1)
 		go func() { stopDone <- app.Stop(ctx) }()
-		<-finalizeStarted
+		<-stopping
 		cancel()
 
 		if err := <-stopDone; !errors.Is(err, context.Canceled) {
-			t.Fatalf("Stop() error = %v, want cancellation", err)
+			t.Fatalf("Stop() error = %v, want its wait to end with the context", err)
 		}
-		if err := <-startDone; !errors.Is(err, context.Canceled) {
-			t.Fatalf("Start() error = %v, want cancellation", err)
+		close(release)
+		if err := <-startDone; err != nil {
+			t.Fatalf("Start() error = %v, want a clean shutdown", err)
 		}
-		assertContains(t, recorder.snapshot(), "close service observability")
+		assertContains(t, recorder.snapshot(), "close service river")
+	})
+}
+
+// A job ends its application with return app.Stop(ctx), though shutdown
+// cancels that context first.
+func TestRunnerStopsTheApplicationWithItsOwnContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &eventRecorder{}
+		app := New(Config{Logger: discardLogger()})
+		registerService(t, app, &fakeService{name: "postgres", recorder: recorder})
+		app.RegisterModules(&fakeModule{name: "import", run: func(ctx context.Context) error {
+			defer time.Sleep(time.Second) // it still tidies up
+			return app.Stop(ctx)
+		}})
+
+		if err := app.Start(t.Context()); err != nil {
+			t.Fatalf("Start() error = %v, want a clean shutdown", err)
+		}
+		assertContains(t, recorder.snapshot(), "close service postgres")
 	})
 }
 

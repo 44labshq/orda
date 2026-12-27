@@ -91,10 +91,11 @@ func (a *App) Start(ctx context.Context) error {
 }
 
 // Stop requests graceful shutdown and waits for the Start call to finish it.
-// It is safe to call concurrently and repeatedly. The first Stop context sets
-// the shutdown deadline; later callers only control how long they wait. When
-// terminal Finalizers are registered, their configured reserve remains inside
-// that deadline rather than extending it.
+// It is safe to call concurrently and repeatedly. A deadline of the first Stop
+// context also limits the shutdown. Cancelling that context doesn't break the
+// shutdown off: like the contexts of later callers, it only controls how long
+// its caller waits. When terminal Finalizers are registered, their configured
+// reserve remains inside that deadline rather than extending it.
 // If stopping fails or a runner remains active, shutdown aborts without closing
 // remaining resources. Subsequent Stop calls return the same shutdown result;
 // they do not retry cleanup. Callbacks must honor their contexts.
@@ -102,7 +103,9 @@ func (a *App) Start(ctx context.Context) error {
 // Report that shared result from one caller, not both.
 //
 // Shutdown waits for hooks, runners and requests to end, so one that calls Stop
-// itself must not wait for it: use go app.Stop(context.Background()) there.
+// itself must not wait for it. A Runner that has done its work can end the
+// application with return app.Stop(ctx), because shutdown cancels its ctx.
+// Elsewhere, use go app.Stop(context.Background()).
 func (a *App) Stop(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("fw: stop context is nil")
@@ -121,7 +124,7 @@ func (a *App) Stop(ctx context.Context) error {
 	}
 }
 
-// requestStop makes the Start call shut down with ctx as its deadline, unless
+// requestStop makes the Start call shut down within the deadline of ctx, unless
 // it's already shutting down.
 func (a *App) requestStop(ctx context.Context) error {
 	a.lifecycleMu.Lock()
@@ -269,11 +272,16 @@ func (a *App) beginShutdown(trigger shutdownTrigger) (ctx, workCtx context.Conte
 	a.health.close()
 	a.runtimeCancel(trigger.cause)
 
-	parent := trigger.shutdownContext
+	parent, limit := trigger.shutdownContext, a.shutdownTimeout
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancelAll := context.WithTimeout(parent, a.shutdownTimeout)
+	if deadline, ok := parent.Deadline(); ok {
+		limit = min(limit, time.Until(deadline))
+	}
+	// Cancelling parent doesn't count: it can be the context of a Runner that
+	// called Stop, which this shutdown has just cancelled.
+	ctx, cancelAll := context.WithTimeout(context.WithoutCancel(parent), limit)
 	if !slices.ContainsFunc(a.applicationServices, applicationService.finalizes) {
 		return ctx, ctx, cancelAll
 	}
