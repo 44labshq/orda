@@ -85,7 +85,7 @@ func newStandIn(dir, transport string, lacks func(importPath string) bool) (stan
 	if transport == ModuleTransportGRPC {
 		suffix, transportName = "ADDR", "gRPC"
 		imports["grpc"] = importSpec{path: "google.golang.org/grpc"}
-		imports["credentials"] = importSpec{path: "google.golang.org/grpc/credentials"}
+		imports["insecure"] = importSpec{path: "google.golang.org/grpc/credentials/insecure"}
 	} else {
 		imports["http"] = importSpec{path: "net/http"}
 		imports["time"] = importSpec{path: "time"}
@@ -415,12 +415,15 @@ type client struct {
 }
 
 // NewClient creates a Service that calls the {{ .Display }} service at addr, such
-// as localhost:9090, over TLS with the system's root certificates. It
-// connects on the first call. Each call times out after 10 seconds.
+// as localhost:9090. It connects on the first call. Each call times out after
+// 10 seconds.
 func NewClient(addr string) (Service, error) {
 	conn, err := grpc.NewClient(
 		addr,
-		grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(nil, "")),
+		// Calls aren't encrypted, because fw dec writes the server without TLS as
+		// well. Before they leave your own network, give the server a certificate
+		// with grpc.Creds, and use credentials.NewClientTLSFromCert(nil, "") here.
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(` + "`" + `{"methodConfig": [{"name": [{}], "timeout": "10s"}]}` + "`" + `),
 	)
 	if err != nil {

@@ -44,7 +44,7 @@ func (*Module) RegisterGRPC(*grpc.Server) {}
 			}
 			address, credentials := `os.Getenv("USER_URL")`, "Timeout: 10 * time.Second"
 			if tt.userTransport != "http" {
-				address, credentials = `os.Getenv("USER_ADDR")`, `credentials.NewClientTLSFromCert(nil, "")`
+				address, credentials = `os.Getenv("USER_ADDR")`, "insecure.NewCredentials()"
 			}
 			for path, wants := range map[string][]string{
 				"user_service.go": {

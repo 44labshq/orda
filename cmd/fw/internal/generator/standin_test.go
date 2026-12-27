@@ -138,7 +138,7 @@ func TestStandInCopiesTheContract(t *testing.T) {
 	addModule(t, "order-item", ModuleConfig{Transport: ModuleTransportNone})
 	for _, tt := range []struct{ transport, envVar, client string }{
 		{"http", "ORDER_ITEM_URL", "Timeout: 10 * time.Second"},
-		{"grpc", "ORDER_ITEM_ADDR", `credentials.NewClientTLSFromCert(nil, "")`},
+		{"grpc", "ORDER_ITEM_ADDR", "insecure.NewCredentials()"},
 	} {
 		t.Run(tt.transport, func(t *testing.T) {
 			standIn, err := newStandIn("orderitem", tt.transport, lacksNothing)
@@ -254,6 +254,39 @@ func TestStandIn(t *testing.T) {
 	EXTRA
 }
 `
+	// fw dec writes servers without TLS, and a client has to reach them.
+	const grpcTest = `package PACKAGE
+
+import (
+	"net"
+	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+)
+
+func TestClientReachesAServerWithoutTLS(t *testing.T) {
+	listener, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	healthpb.RegisterHealthServer(server, health.NewServer())
+	go func() { _ = server.Serve(listener) }()
+	defer server.Stop()
+
+	service, err := NewClient(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	checks := healthpb.NewHealthClient(service.(*client).conn)
+	if _, err := checks.Check(t.Context(), &healthpb.HealthCheckRequest{}); err != nil {
+		t.Errorf("Check() error = %v", err)
+	}
+}
+`
 	for _, transport := range []string{"http", "grpc"} {
 		t.Run(transport, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -323,6 +356,9 @@ replace github.com/charlesonunze/fw => `+root+"\n")
 					"EXTRA", dep.extra,
 				).Replace(standInTest)
 				writeFixture(t, filepath.Join(workspace, "internal", "modules", dep.dir, "standin_test.go"), test)
+				if transport == "grpc" {
+					writeFixture(t, filepath.Join(workspace, "internal", "modules", dep.dir, "grpc_test.go"), strings.ReplaceAll(grpcTest, "PACKAGE", dep.dir))
+				}
 			}
 			for _, args := range [][]string{
 				{"mod", "tidy"},
