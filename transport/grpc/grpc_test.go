@@ -590,6 +590,59 @@ func TestServerOptionsApplyAfterDefaults(t *testing.T) {
 	}
 }
 
+// Interceptors in ServerOptions, such as those of a metrics package, count a
+// panic as an error. One that panics itself is recovered too.
+func TestPanicsAreRecoveredOnBothSidesOfInterceptors(t *testing.T) {
+	seen := make(chan codes.Code, 2)
+	logger := &recordingLogger{}
+	deps := testDeps(&panickingModule{})
+	deps.Logger = slog.New(logger)
+	client := grpc_health_v1.NewHealthClient(serveTransport(t, New(Config{Addr: "127.0.0.1:0", ServerOptions: []grpc.ServerOption{
+		grpc.ChainUnaryInterceptor(func(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			if info.FullMethod == grpc_health_v1.Health_List_FullMethodName {
+				panic("boom in interceptor")
+			}
+			response, err := handler(ctx, request)
+			seen <- status.Code(err)
+			return response, err
+		}),
+		grpc.ChainStreamInterceptor(func(server any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			err := handler(server, stream)
+			seen <- status.Code(err)
+			return err
+		}),
+	}}), deps))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	if _, err := client.Check(ctx, &grpc_health_v1.HealthCheckRequest{}); status.Code(err) != codes.Internal {
+		t.Errorf("unary panic error = %v, want codes.Internal", err)
+	}
+	watch, err := client.Watch(ctx, &grpc_health_v1.HealthCheckRequest{})
+	if err != nil {
+		t.Fatalf("Watch() error = %v", err)
+	}
+	if _, err := watch.Recv(); status.Code(err) != codes.Internal {
+		t.Errorf("stream panic error = %v, want codes.Internal", err)
+	}
+	for _, kind := range []string{"unary", "stream"} {
+		select {
+		case code := <-seen:
+			if code != codes.Internal {
+				t.Errorf("the %s interceptor saw %s, want Internal", kind, code)
+			}
+		default:
+			t.Errorf("the %s interceptor saw the panic instead of an error", kind)
+		}
+	}
+	if _, err := client.List(ctx, &grpc_health_v1.HealthListRequest{}); status.Code(err) != codes.Internal {
+		t.Errorf("interceptor panic error = %v, want codes.Internal", err)
+	}
+	if entries := logger.snapshot(); len(entries) != 3 {
+		t.Errorf("error logs = %+v, want one for each panic", entries)
+	}
+}
+
 func TestPrepareRejectsServerWithServerOptions(t *testing.T) {
 	transport := New(Config{
 		Addr:          "127.0.0.1:0",

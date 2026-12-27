@@ -57,6 +57,9 @@ type Middleware func(http.Handler) http.Handler
 // gets what was written, with the status it was written with. A panicking
 // upgrade request is aborted instead.
 //
+// Middleware sees that 500 and not the panic, so access logs and metrics count
+// it. An error reporter that catches panics itself belongs on the router.
+//
 // When the application stops, requests have half of its shutdown time to
 // finish. The transport then cancels the contexts of those that still run, so
 // that a stream can't keep the application from closing its database.
@@ -140,7 +143,9 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 		return errors.New("http transport is already prepared")
 	}
 
-	var handler http.Handler = t.adapter
+	// Panics are recovered on both sides of the middleware: inside, so that it
+	// sees the 500, and outside, for its own.
+	handler := recoverPanics(t.Name(), deps.Logger, t.adapter)
 	for i, middleware := range slices.Backward(t.config.Middleware) {
 		if middleware == nil {
 			return fmt.Errorf("http middleware %d is nil", i)

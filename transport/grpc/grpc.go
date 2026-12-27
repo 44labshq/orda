@@ -36,9 +36,11 @@ type Module interface {
 //
 // When Server is nil, the transport builds one. That server recovers panics in
 // RPC handlers, logging them and returning codes.Internal to the client, and
-// limits each connection to 1,000 concurrent streams. ServerOptions are
-// applied after those defaults, so they can add TLS credentials, interceptors
-// or keepalive settings, and override the limits.
+// limits each connection to 1,000 concurrent streams. ServerOptions can add TLS
+// credentials, interceptors or keepalive settings, and override the limits.
+// Interceptors see the error of a panic and not the panic itself, so logs and
+// metrics count it. One that catches panics itself, to report them, needs a
+// Server that you build.
 //
 // A provided Server is used as it is: the transport adds nothing to it, and
 // setting ServerOptions as well is an error. Give it UnaryRecovery and
@@ -125,8 +127,7 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 
 	server := t.config.Server
 	if server == nil {
-		options := append(defaultServerOptions(t.Name(), deps.Logger), t.config.ServerOptions...)
-		server = grpc.NewServer(options...)
+		server = grpc.NewServer(serverOptions(t.Name(), deps.Logger, t.config.ServerOptions)...)
 	}
 	modules, err := grpcModules(deps.Modules)
 	if err != nil {

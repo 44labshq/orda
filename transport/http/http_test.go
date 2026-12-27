@@ -658,6 +658,41 @@ func TestHandlerPanicReturns500AndServerKeepsServing(t *testing.T) {
 	}
 }
 
+// Access logs and metrics in Config.Middleware count a panic as the 500 that the
+// client gets. Middleware that panics itself is recovered too.
+func TestPanicsAreRecoveredOnBothSidesOfMiddleware(t *testing.T) {
+	var seen int
+	accessLog := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/middleware" {
+				panic("boom")
+			}
+			recorder := httptest.NewRecorder()
+			next.ServeHTTP(recorder, r)
+			seen = recorder.Code
+			w.WriteHeader(recorder.Code)
+		})
+	}
+	router := newTestRouter()
+	router.Get("/handler", func(http.ResponseWriter, *http.Request) { panic("boom") })
+	logger := &recordingLogger{}
+	deps := testDeps()
+	deps.Logger = slog.New(logger)
+	handler := prepareHandler(t, New(router, Config{Addr: "127.0.0.1:0", Middleware: []Middleware{accessLog}}), deps)
+
+	for _, path := range []string{"/handler", "/middleware"} {
+		if response := serveRequest(handler, http.MethodGet, path); response.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s status = %d, want 500", path, response.Code)
+		}
+	}
+	if seen != http.StatusInternalServerError {
+		t.Errorf("the middleware saw status %d for the handler's panic, want 500", seen)
+	}
+	if entries := logger.find("recovered panic"); len(entries) != 2 {
+		t.Errorf("recovered panic logs = %+v, want one for each panic", entries)
+	}
+}
+
 func TestErrAbortHandlerStillAbortsTheResponse(t *testing.T) {
 	router := newTestRouter()
 	router.Get("/abort", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
