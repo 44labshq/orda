@@ -56,6 +56,10 @@ type Middleware func(http.Handler) http.Handler
 // answered with 500, unless its response has already begun: then the client
 // gets what was written, with the status it was written with. A panicking
 // upgrade request is aborted instead.
+//
+// When the application stops, requests have half of its shutdown time to
+// finish. The transport then cancels the contexts of those that still run, so
+// that a stream can't keep the application from closing its database.
 type Config struct {
 	Name       string
 	Addr       string
@@ -80,6 +84,7 @@ type Transport struct {
 	logger   *slog.Logger
 	listener net.Listener // nil until Prepare succeeds
 	server   *http.Server
+	cancel   func() // cancels the contexts of the server's requests
 	running  bool
 	stopping atomic.Bool
 	stopOnce sync.Once
@@ -181,6 +186,7 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 
 	t.logger = deps.Logger
 	t.server = server
+	t.cancel = cancellableRequests(server)
 	t.listener = listener
 	return nil
 }
@@ -215,8 +221,9 @@ func (t *Transport) Run(context.Context) error {
 	return fmt.Errorf("http server: %w", err)
 }
 
-// Stop gracefully drains HTTP requests and force-closes the server when ctx
-// expires. It is safe to call after Prepare even when Run never started.
+// Stop waits for the requests that are being served. It cancels the contexts of
+// those that still run halfway to ctx's deadline, and force-closes the server
+// when ctx ends. It is safe to call after Prepare even when Run never started.
 func (t *Transport) Stop(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("http stop context is nil")
@@ -232,6 +239,7 @@ func (t *Transport) stop(ctx context.Context) error {
 
 	t.mu.Lock()
 	server, listener, logger, running := t.server, t.listener, t.logger, t.running
+	cancelRequests := t.cancel
 	t.mu.Unlock()
 	if listener == nil {
 		return nil
@@ -240,6 +248,16 @@ func (t *Transport) stop(ctx context.Context) error {
 		return closeListener(listener)
 	}
 
+	if deadline, ok := ctx.Deadline(); ok {
+		halfway := time.AfterFunc(time.Until(deadline)/2, func() {
+			logger.Warn("http connections are still open, cancelling their requests", "transport", t.Name())
+			cancelRequests()
+		})
+		defer halfway.Stop()
+	}
+	// Shutdown doesn't wait for a handler that took over its connection, such
+	// as a WebSocket's. This tells it to end.
+	defer cancelRequests()
 	if err := server.Shutdown(ctx); err != nil {
 		logger.Warn("http graceful shutdown failed, forcing close", "transport", t.Name(), "error", err)
 		err = fmt.Errorf("gracefully stop http server: %w", err)

@@ -232,13 +232,17 @@ func TestHealthServiceReportsOverallApplicationHealth(t *testing.T) {
 	}
 }
 
-func TestStopForcesActiveRPCClosedAfterDeadline(t *testing.T) {
+// A call that never ends by itself, such as a stream, is cancelled halfway to
+// the deadline of Stop. It only fails the shutdown if it ignores its context.
+func TestStopCancelsActiveRPCHalfwayToItsDeadline(t *testing.T) {
 	for _, ignoresContext := range []bool{false, true} {
 		t.Run(fmt.Sprintf("handler ignores its context %t", ignoresContext), func(t *testing.T) {
 			started := make(chan struct{})
 			stopped := make(chan struct{})
 			blocking := &blockingServer{started: started, stopped: stopped}
+			var want error
 			if ignoresContext {
+				want = context.DeadlineExceeded
 				blocking.release = make(chan struct{})
 				defer close(blocking.release)
 			}
@@ -270,20 +274,24 @@ func TestStopForcesActiveRPCClosedAfterDeadline(t *testing.T) {
 			}()
 			waitForSignal(t, started, "gRPC call")
 
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 			defer cancel()
+			begin := time.Now()
 			stopDone := make(chan error, 1)
 			go func() { stopDone <- transport.Stop(ctx) }()
 			select {
 			case err := <-stopDone:
-				if !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("Stop() error = %v, want deadline exceeded", err)
+				if !errors.Is(err, want) {
+					t.Fatalf("Stop() error = %v, want %v", err, want)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(2 * time.Second):
 				t.Fatal("Stop() waits for the handler")
 			}
 			if !ignoresContext {
-				waitForSignal(t, stopped, "forced gRPC call cancellation")
+				waitForSignal(t, stopped, "the end of the call's context")
+			}
+			if took := time.Since(begin); took < 250*time.Millisecond {
+				t.Errorf("Stop() cancelled the call after %s, want at least half of its 500 ms", took)
 			}
 			if err := <-runDone; err != nil {
 				t.Fatalf("Run() error = %v", err)

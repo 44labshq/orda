@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/charlesonunze/fw"
 	"google.golang.org/grpc"
@@ -42,6 +43,10 @@ type Module interface {
 // A provided Server is used as it is: the transport adds nothing to it, and
 // setting ServerOptions as well is an error. Give it UnaryRecovery and
 // StreamRecovery to recover panics as the built server does.
+//
+// When the application stops, RPCs have half of its shutdown time to finish.
+// The transport then cancels those that still run, so that a stream can't keep
+// the application from closing its database.
 type Config struct {
 	Name          string
 	Addr          string
@@ -171,8 +176,10 @@ func (t *Transport) Run(context.Context) error {
 	return fmt.Errorf("grpc server: %w", err)
 }
 
-// Stop gracefully drains gRPC calls and force-stops the server when ctx
-// expires. It is safe to call after Prepare even when Run never started.
+// Stop waits for the RPCs that are being served. Halfway to ctx's deadline, it
+// closes all connections, which cancels the contexts of those that still run,
+// and it stops waiting for them when ctx ends. It is safe to call after Prepare
+// even when Run never started.
 func (t *Transport) Stop(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("grpc stop context is nil")
@@ -202,6 +209,13 @@ func (t *Transport) stop(ctx context.Context) error {
 		server.GracefulStop()
 		close(done)
 	}()
+	if deadline, ok := ctx.Deadline(); ok {
+		halfway := time.AfterFunc(time.Until(deadline)/2, func() {
+			logger.Warn("grpc connections are still open, cancelling their calls", "transport", t.Name())
+			server.Stop()
+		})
+		defer halfway.Stop()
+	}
 	select {
 	case <-done:
 		logger.Info("grpc server stopped gracefully", "transport", t.Name())

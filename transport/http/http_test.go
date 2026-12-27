@@ -405,14 +405,86 @@ func TestPrepareRejectsInvalidMiddlewareBeforeRegisteringRoutes(t *testing.T) {
 	}
 }
 
-func TestStopForcesActiveRequestsClosedAfterDeadline(t *testing.T) {
-	requestStarted := make(chan struct{})
-	requestStopped := make(chan struct{})
+// A request that never ends by itself, such as a stream, doesn't fail the
+// shutdown: its context ends halfway.
+func TestStopCancelsRequestsHalfwayToItsDeadline(t *testing.T) {
+	type key struct{}
+	for _, server := range []*http.Server{
+		nil,
+		{BaseContext: func(net.Listener) context.Context { return context.WithValue(context.Background(), key{}, "own") }},
+	} {
+		t.Run(fmt.Sprintf("custom server %t", server != nil), func(t *testing.T) {
+			started := make(chan struct{})
+			ended := make(chan context.Context, 1)
+			router := newTestRouter()
+			router.Get("/stream", func(_ http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-r.Context().Done()
+				ended <- r.Context()
+			})
+			transport := New(router, Config{Addr: "127.0.0.1:0", Server: server})
+			baseURL := serve(t, transport, testDeps())
+			go func() {
+				if response, err := http.Get(baseURL + "/stream"); err == nil {
+					_ = response.Body.Close()
+				}
+			}()
+			waitForSignal(t, started, "HTTP request")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			begin := time.Now()
+			if err := transport.Stop(ctx); err != nil {
+				t.Fatalf("Stop() error = %v, want a clean stop", err)
+			}
+			if took := time.Since(begin); took < time.Second {
+				t.Errorf("Stop() cancelled the request after %s, want at least half of its 2 s", took)
+			}
+			request := <-ended
+			if cause := context.Cause(request); !errors.Is(cause, errStopping) {
+				t.Errorf("the request's context ended with %v, want %v", cause, errStopping)
+			}
+			if server != nil && request.Value(key{}) != "own" {
+				t.Error("the server's own BaseContext is lost")
+			}
+		})
+	}
+}
+
+// Stop can't wait for a handler that took over its connection, so it tells the
+// handler to end.
+func TestStopCancelsHandlersThatTookTheirConnection(t *testing.T) {
+	taken, told := make(chan struct{}), make(chan struct{})
 	router := newTestRouter()
-	router.Get("/block", func(_ http.ResponseWriter, request *http.Request) {
+	router.Get("/ws", func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("Hijack() error = %v", err)
+			return
+		}
+		defer conn.Close()
+		close(taken)
+		<-r.Context().Done()
+		close(told)
+	})
+	transport := New(router, Config{Addr: "127.0.0.1:0"})
+	baseURL := serve(t, transport, testDeps())
+	go func() { _, _ = http.Get(baseURL + "/ws") }()
+	waitForSignal(t, taken, "the handler to take its connection")
+
+	if err := transport.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+	waitForSignal(t, told, "the handler's context to end")
+}
+
+func TestStopForcesActiveRequestsClosedAfterDeadline(t *testing.T) {
+	requestStarted, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	router := newTestRouter()
+	router.Get("/block", func(http.ResponseWriter, *http.Request) {
 		close(requestStarted)
-		<-request.Context().Done()
-		close(requestStopped)
+		<-release // it ignores its context
 	})
 	transport := New(router, Config{Addr: "127.0.0.1:0"})
 	if err := transport.Prepare(context.Background(), testDeps()); err != nil {
@@ -437,7 +509,6 @@ func TestStopForcesActiveRequestsClosedAfterDeadline(t *testing.T) {
 	if err := transport.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Stop() error = %v, want deadline exceeded", err)
 	}
-	waitForSignal(t, requestStopped, "forced request cancellation")
 	if err := <-runDone; err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}

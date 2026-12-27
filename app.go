@@ -42,9 +42,10 @@ type App struct {
 type Config struct {
 	Logger     *slog.Logger
 	Transports []Transport
-	// ShutdownTimeout bounds shutdown. Zero defaults to 30 seconds. After that,
-	// fw stops waiting for a hook that hasn't returned, and Start returns
-	// ErrShutdownIncomplete.
+	// ShutdownTimeout bounds shutdown. Zero defaults to 30 seconds. After half
+	// of it, the HTTP and gRPC transports cancel the requests that still run.
+	// After all of it, fw stops waiting for a hook that hasn't returned, and
+	// Start returns ErrShutdownIncomplete.
 	ShutdownTimeout time.Duration
 	// FinalizationTimeout caps the shared Finalizer phase. Zero defaults to five
 	// seconds. When finalizers exist, up to half the remaining shutdown budget

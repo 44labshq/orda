@@ -1,8 +1,11 @@
 package fwhttp
 
 import (
+	"context"
+	"errors"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"strings"
@@ -87,6 +90,26 @@ func lingerAfterReply(w http.ResponseWriter, r *http.Request) {
 	if r.ProtoMajor == 1 && r.Header.Get("Expect") == "" {
 		_, _ = http.MaxBytesReader(w, r.Body, 0).Read(make([]byte, 1))
 	}
+}
+
+// errStopping is the cause of a request's context that Stop cancelled.
+var errStopping = errors.New("http transport is stopping")
+
+// cancellableRequests returns a function that cancels the contexts of all the
+// requests that server serves. They still derive from the server's own
+// BaseContext, if it has one.
+func cancellableRequests(server *http.Server) func() {
+	requests, cancel := context.WithCancelCause(context.Background())
+	base := server.BaseContext
+	server.BaseContext = func(listener net.Listener) context.Context {
+		if base == nil {
+			return requests
+		}
+		ctx, cancel := context.WithCancelCause(base(listener))
+		context.AfterFunc(requests, func() { cancel(errStopping) })
+		return ctx
+	}
+	return func() { cancel(errStopping) }
 }
 
 // newErrorLog routes net/http's own error messages, such as failed accepts

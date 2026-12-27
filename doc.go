@@ -50,7 +50,8 @@
 // It stops in the opposite order:
 //
 //  1. fw cancels the context of every Runner, and the transports finish the
-//     requests that they're serving.
+//     requests that they're serving. After half of the shutdown time, they
+//     cancel those that still run.
 //  2. The modules stop, and then the application services. Each one stops before
 //     those that it depends on.
 //  3. The modules close, and then the application services, in the same order.
