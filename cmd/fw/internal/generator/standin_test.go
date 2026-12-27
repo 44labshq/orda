@@ -2,6 +2,7 @@ package generator
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,8 +131,8 @@ type Account struct {
 `,
 }
 
-// lacksNothing is for a new project that has every package.
-func lacksNothing(string) bool { return false }
+// allowEveryImport is for a new project that has every package.
+func allowEveryImport(string) error { return nil }
 
 func TestStandInCopiesTheContract(t *testing.T) {
 	startProject(t)
@@ -141,7 +142,7 @@ func TestStandInCopiesTheContract(t *testing.T) {
 		{"grpc", "ORDER_ITEM_ADDR", "insecure.NewCredentials()"},
 	} {
 		t.Run(tt.transport, func(t *testing.T) {
-			standIn, err := newStandIn("orderitem", tt.transport, lacksNothing)
+			standIn, err := newStandIn("orderitem", tt.transport, allowEveryImport)
 			if err != nil {
 				t.Fatalf("newStandIn() error = %v", err)
 			}
@@ -340,7 +341,7 @@ replace github.com/charlesonunze/fw => `+root+"\n")
 	}()
 	service.Count()`},
 			} {
-				standIn, err := newStandIn(dep.dir, transport, lacksNothing)
+				standIn, err := newStandIn(dep.dir, transport, allowEveryImport)
 				if err != nil {
 					t.Fatalf("newStandIn(%s) error = %v", dep.dir, err)
 				}
@@ -427,7 +428,7 @@ func TestNewStandInRejectsWhatItCantCopy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			writeFixture(t, filepath.Join("internal", "modules", "ledger", "ledger.go"), tt.source)
-			if _, err := newStandIn("ledger", "http", lacksNothing); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if _, err := newStandIn("ledger", "http", allowEveryImport); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("newStandIn() error = %v, want %q", err, tt.want)
 			}
 		})
@@ -439,6 +440,7 @@ func TestNewStandInRejectsWhatItCantCopy(t *testing.T) {
 // project gets.
 func TestStandInsFitTheNewProject(t *testing.T) {
 	startProject(t, "user", "order")
+	writeFixture(t, filepath.Join("internal", "audit", "audit.go"), "package audit\n\nimport _ \"example.com/app/internal/modules/ledger\"\n")
 	writeFixture(t, filepath.Join("internal", "modules", "basket", "basket.go"), `package basket
 
 import (
@@ -484,8 +486,8 @@ func owner(b *basket.Basket) *user.User { return b.Owner }
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"  warn   the stand-in for basket has no Basket.Audit: it uses example.com/app/internal/audit\n",
-		"  warn   the stand-in for basket has no Basket.Summary: it uses Basket.toRecord, which can't be copied: it uses example.com/app/internal/audit\n",
+		"  warn   the stand-in for basket has no Basket.Audit: it uses example.com/app/internal/audit: it uses example.com/app/internal/modules/ledger, which has no stand-in\n",
+		"  warn   the stand-in for basket has no Basket.Summary: it uses Basket.toRecord, which can't be copied: it uses example.com/app/internal/audit: ",
 		"  warn   the stand-in for basket has no Kind.Valid: it uses kinds, which has no initial value\n",
 	} {
 		if !strings.Contains(summary.String(), want) {
@@ -534,7 +536,8 @@ var _ ledger.Entry
 
 // TestDecoupledModuleUsesItsStandIns decouples a module that depends on
 // another as modules do, through Imports, Init and the other's types and
-// errors, then builds, vets and tests the result.
+// errors, and on packages of the whole project. Then it builds, vets and tests
+// the result.
 func TestDecoupledModuleUsesItsStandIns(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping decoupled project compilation in short mode")
@@ -563,6 +566,7 @@ func (*Module) RegisterGRPC(*grpc.Server) {}
 `)
 			}
 			useUserInOrder(t)
+			useSharedPackagesInOrder(t)
 
 			var summary bytes.Buffer
 			if err := DecoupleModule(&summary, "order", "example.com/app", DecoupleConfig{ModulePath: "example.com/order-service", Output: "output", Port: ":8081", Transport: tt.transport, Router: routerChi, LocalFW: root}); err != nil {
@@ -651,6 +655,69 @@ func (m *Module) owner(ctx context.Context, id string) (*user.User, error) {
 	return found, err
 }
 `)
+}
+
+// useSharedPackagesInOrder makes the order module use an application service
+// that embeds a file, and gives both modules a type of another package.
+func useSharedPackagesInOrder(t *testing.T) {
+	t.Helper()
+	if err := NewService(io.Discard, "store", "example.com/app"); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		"internal/money/money.go":                        "// Package money has the type of every price.\npackage money\n\n// Cents is an amount of money.\ntype Cents int\n",
+		"internal/services/store/migrations/001_all.sql": "CREATE TABLE orders (id text);\n",
+		"internal/services/store/store_schema.go": `package store
+
+import _ "embed"
+
+// Schema creates the tables.
+//
+//go:embed migrations/001_all.sql
+var Schema string
+`,
+		"internal/modules/user/user_balance.go": `package user
+
+import "example.com/app/internal/money"
+
+// Balance returns what the user has paid in.
+func (u *User) Balance() money.Cents { return 0 }
+`,
+		"internal/modules/order/order_store.go": `package order
+
+import (
+	"example.com/app/internal/modules/user"
+	"example.com/app/internal/money"
+	"example.com/app/internal/services/store"
+)
+
+// canPay reports whether a user can pay an order.
+func canPay(u *user.User, total money.Cents) bool { return u.Balance() >= total }
+
+var orders store.Service = store.New()
+`,
+		"internal/modules/order/order_store_test.go": `package order
+
+import (
+	"strings"
+	"testing"
+
+	"example.com/app/internal/modules/user"
+	"example.com/app/internal/services/store"
+)
+
+func TestSharedPackages(t *testing.T) {
+	if !strings.HasPrefix(store.Schema, "CREATE TABLE") {
+		t.Errorf("Schema = %q", store.Schema)
+	}
+	if orders.Name() != store.Name || !canPay(&user.User{}, 0) {
+		t.Error("the shared packages don't work")
+	}
+}
+`,
+	} {
+		writeFixture(t, filepath.FromSlash(path), content)
+	}
 }
 
 func TestDecoupleReportsWhatTheStandInsLack(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -108,10 +109,29 @@ func modulePrefix(n names) string {
 	return filepath.Join(moduleDir(n.Dir), n.Package)
 }
 
+// modulesDir is the directory of a project's modules in their import paths.
+const modulesDir = "internal/modules/"
+
 // moduleImportPath returns the import path of the module in the directory
 // dir of the project at modPath.
 func moduleImportPath(modPath, dir string) string {
-	return modPath + "/internal/modules/" + dir
+	return modPath + "/" + modulesDir + dir
+}
+
+// isModule reports whether dir, a directory in a project, is a module's. A
+// directory below one isn't.
+func isModule(dir string) bool {
+	return path.Dir(dir)+"/" == modulesDir
+}
+
+// packageDir returns the directory of the package at importPath in the project
+// at modPath, which is empty for the project's root. It isn't ok if the
+// package isn't in that project.
+func packageDir(importPath, modPath string) (dir string, ok bool) {
+	if importPath == modPath {
+		return "", true
+	}
+	return strings.CutPrefix(importPath, modPath+"/")
 }
 
 // underPath reports whether path is root, or something below it.

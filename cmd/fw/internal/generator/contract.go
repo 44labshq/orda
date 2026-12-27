@@ -51,9 +51,9 @@ func (m *moduleSource) constName() string {
 // types among that bring their methods and constants. Each declaration keeps
 // its comments, and they keep their order in the module.
 //
-// lacks reports whether the new project lacks a package. leftOut says which
-// exported methods the types lost, and why.
-func (m *moduleSource) contract(lacks func(importPath string) bool) (file *projectFile, leftOut []string, err error) {
+// checkImport reports a package that the new project can't have. leftOut says
+// which exported methods the types lost, and why.
+func (m *moduleSource) contract(checkImport func(importPath string) error) (file *projectFile, leftOut []string, err error) {
 	if _, ok := m.types["Service"]; !ok {
 		return nil, nil, errors.New("it has no Service interface")
 	}
@@ -75,7 +75,7 @@ func (m *moduleSource) contract(lacks func(importPath string) bool) (file *proje
 		return nil, nil, err
 	}
 
-	c.lacks = lacks
+	c.checkImport = checkImport
 	needed := c.clone()
 	// What uses a method that can't be copied has to go too, and by then it may
 	// be in the copy. So this starts again until it loses no more methods.
@@ -130,12 +130,12 @@ func (m *moduleSource) contract(lacks func(importPath string) bool) (file *proje
 
 // contractCopy is what a stand-in copies from a module.
 type contractCopy struct {
-	module  *moduleSource
-	copied  map[ast.Node]bool // declarations, or specs of them
-	types   []string          // the types among them
-	imports importSet
-	lacks   func(importPath string) bool // nil while adding what it can't do without
-	lost    map[string]error             // by the name of a method that can't be copied, why its users can't
+	module      *moduleSource
+	copied      map[ast.Node]bool // declarations, or specs of them
+	types       []string          // the types among them
+	imports     importSet
+	checkImport func(importPath string) error // nil while adding what it can't do without
+	lost        map[string]error              // by the name of a method that can't be copied, why its users can't
 }
 
 // add adds the declaration of name and everything that it uses.
@@ -153,14 +153,16 @@ func (c *contractCopy) add(name string) error {
 	case *ast.TypeSpec:
 		c.types = append(c.types, name)
 	case *ast.ValueSpec:
-		if c.lacks != nil && d.decl.(*ast.GenDecl).Tok == token.VAR && len(spec.Values) == 0 {
+		if c.checkImport != nil && d.decl.(*ast.GenDecl).Tok == token.VAR && len(spec.Values) == 0 {
 			return fmt.Errorf("it uses %s, which has no initial value", name)
 		}
 	}
 	declared, imported, selected := c.module.uses(d.file, node)
 	for _, name := range imported {
-		if spec, err := d.file.importFor(name); err == nil && c.lacks != nil && c.lacks(spec.path) {
-			return fmt.Errorf("it uses %s", spec.path)
+		if spec, err := d.file.importFor(name); err == nil && c.checkImport != nil {
+			if err := c.checkImport(spec.path); err != nil {
+				return err
+			}
 		}
 		if err := c.imports.add(d.file, name); err != nil {
 			return err

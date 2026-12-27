@@ -256,15 +256,22 @@ func readGoDir(dir string, tests bool) ([]*projectFile, error) {
 // readTree reads the Go files in dir and its subdirectories, and lists the
 // paths of the other files there. Those include the files that Go ignores, in
 // testdata and under names that start with _ or a dot, which may not parse.
-func readTree(dir string) (files []*projectFile, others []string, err error) {
+// Unless packages is true, it leaves out each subdirectory that has a package
+// or a Go module of its own.
+func readTree(dir string, packages bool) (files []*projectFile, others []string, err error) {
 	ignored := func(element string) bool {
 		return element == "testdata" || element[0] == '_' || element[0] == '.'
 	}
 	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		relative, _ := filepath.Rel(dir, path)
 		switch {
-		case err != nil || entry.IsDir():
+		case err != nil:
 			return err
+		case entry.IsDir():
+			if !packages && path != dir && hasPackage(path) {
+				return fs.SkipDir
+			}
+			return nil
 		case filepath.Ext(path) == ".go" && !slices.ContainsFunc(strings.Split(relative, string(filepath.Separator)), ignored):
 			file, err := readFile(path, entry)
 			files = append(files, file)
@@ -275,6 +282,14 @@ func readTree(dir string) (files []*projectFile, others []string, err error) {
 		}
 	})
 	return files, others, err
+}
+
+// hasPackage reports whether a Go package or a Go module starts in dir.
+func hasPackage(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && slices.ContainsFunc(entries, func(entry fs.DirEntry) bool {
+		return filepath.Ext(entry.Name()) == ".go" || entry.Name() == "go.mod"
+	})
 }
 
 // readFile reads the file at path, and parses it if it's a Go file.
@@ -333,6 +348,24 @@ func (f *projectFile) text(from, to token.Pos) string {
 // comments say.
 func (f *projectFile) line(pos token.Pos) int {
 	return f.fset.PositionFor(pos, false).Line
+}
+
+// qualified yields the uses of other packages in the file, such as
+// user.NewService, each after the name that stands for the package.
+func (f *projectFile) qualified() iter.Seq2[*ast.Ident, *ast.SelectorExpr] {
+	return func(yield func(*ast.Ident, *ast.SelectorExpr) bool) {
+		for node := range ast.Preorder(f.syntax) {
+			selector, ok := node.(*ast.SelectorExpr)
+			if !ok {
+				continue
+			}
+			// A variable named like a package has an object.
+			qualifier, ok := selector.X.(*ast.Ident)
+			if ok && qualifier.Obj == nil && !yield(qualifier, selector) {
+				return
+			}
+		}
+	}
 }
 
 // typeName returns the name of the type that expr refers to, such as User for

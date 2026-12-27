@@ -262,7 +262,7 @@ import _ "example.com/app/internal/modules/../outside"
 
 // readDeps returns the modules of example.com/app that module imports.
 func readDeps(module string) ([]string, error) {
-	files, _, err := readTree(moduleDir(module))
+	files, _, err := readTree(moduleDir(module), true)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +275,7 @@ func TestMoveImports(t *testing.T) {
 		source:         "example.com/app",
 		module:         names{Dir: "order"},
 		standIns:       []standIn{{names: names{Dir: "user"}}},
+		shared:         []string{"internal/database"},
 	}
 	path := filepath.Join("internal", "modules", "order", "order_grpc.go")
 	for _, tt := range []struct{ name, imported, want string }{
@@ -284,7 +285,11 @@ func TestMoveImports(t *testing.T) {
 		{"stand-in's subpackage", "example.com/app/internal/modules/user/pb", "example.com/app/internal/modules/user/pb"},
 		{"module without a stand-in", "example.com/app/internal/modules/ledger", "example.com/app/internal/modules/ledger"},
 		{"longer name", "example.com/app/internal/modules/orders", "example.com/app/internal/modules/orders"},
-		{"shared package", "example.com/app/internal/database", "example.com/app/internal/database"},
+		{"shared package", "example.com/app/internal/database", "order-service/internal/database"},
+		{"package below a shared one", "example.com/app/internal/database/seed", "example.com/app/internal/database/seed"},
+		{"package that stays", "example.com/app/internal/web", "example.com/app/internal/web"},
+		{"package named like the module", "example.com/app/order", "example.com/app/order"},
+		{"the project's root", "example.com/app", "example.com/app"},
 		{"other project", "example.com/other/internal/modules/order", "example.com/other/internal/modules/order"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -49,15 +49,15 @@ type stubMethod struct {
 // newStandIn reads the module in internal/modules/<dir> and renders its
 // stand-in, whose client calls the module's service over transport, http or
 // grpc, or over the other one if the module serves only that. The files' paths
-// are relative to the new project, and lacks reports whether that project
-// lacks a package. It fails when the module has no Service interface, or one
+// are relative to the new project, and checkImport reports a package that this
+// project can't have. It fails when the module has no Service interface, or one
 // whose methods it can't read.
-func newStandIn(dir, transport string, lacks func(importPath string) bool) (standIn, error) {
+func newStandIn(dir, transport string, checkImport func(importPath string) error) (standIn, error) {
 	m, err := readModule(dir)
 	if err != nil {
 		return standIn{}, err
 	}
-	contract, leftOut, err := m.contract(lacks)
+	contract, leftOut, err := m.contract(checkImport)
 	if err != nil {
 		return standIn{}, err
 	}
@@ -120,32 +120,27 @@ func newStandIn(dir, transport string, lacks func(importPath string) bool) (stan
 	return standIn{names: m.names, display: data.Display, envVar: data.EnvVar, files: files, leftOut: leftOut}, nil
 }
 
-// standInsFor reads a stand-in for each of the modules in deps, which the
-// module whose package is pkg imports in the project at modPath. It skips each
-// one it can't copy, and each whose package the modules file couldn't import
-// beside the module's and fw. The warnings say why, and what a stand-in lacks.
-func standInsFor(deps []string, modPath, pkg, transport string) (standIns []standIn, warnings []string) {
-	lacks := func(importPath string) bool {
-		dep, _ := strings.CutPrefix(importPath, moduleImportPath(modPath, ""))
-		return underPath(importPath, modPath) && !slices.Contains(deps, dep)
-	}
-	used := map[string]bool{"fw": true, pkg: true}
-	for _, dep := range deps {
-		s, err := newStandIn(dep, transport, lacks)
+// makeStandIns makes a stand-in for each module that the module imports. It
+// skips each one it can't copy, and each whose package the modules file
+// couldn't import beside the module's and fw. The warnings say why, and what a
+// stand-in lacks.
+func (p *decoupledProject) makeStandIns() {
+	used := map[string]bool{"fw": true, p.module.Package: true}
+	for _, dep := range p.deps {
+		s, err := newStandIn(dep, p.Transport, p.checkImport)
 		if err == nil && used[s.Package] {
 			err = fmt.Errorf("the modules file already imports a package named %s", s.Package)
 		}
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("no stand-in for %s: %v", dep, err))
+			p.warnings = append(p.warnings, fmt.Sprintf("no stand-in for %s: %v", dep, err))
 			continue
 		}
 		used[s.Package] = true
-		standIns = append(standIns, s)
+		p.standIns = append(p.standIns, s)
 		for _, method := range s.leftOut {
-			warnings = append(warnings, fmt.Sprintf("the stand-in for %s has no %s", dep, method))
+			p.warnings = append(p.warnings, fmt.Sprintf("the stand-in for %s has no %s", dep, method))
 		}
 	}
-	return standIns, warnings
 }
 
 // envVar returns the variable that holds the address of the service of the
