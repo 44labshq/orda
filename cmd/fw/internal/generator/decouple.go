@@ -157,6 +157,7 @@ func (p *decoupledProject) plan() error {
 		Router:     p.Router,
 		Transport:  p.Transport,
 		Port:       p.Port,
+		Decoupled:  true,
 	})
 	if err != nil {
 		return err
@@ -256,7 +257,8 @@ func (p *decoupledProject) report(w io.Writer) {
 		fmt.Fprintln(w)
 	}
 
-	var steps []string
+	// Nobody notices a missing login check, so that comes first.
+	steps := []string{"Copy what this project's cmd/main.go sets up, such as authentication middleware, TLS and limits: the new service starts without it."}
 	for _, s := range p.standIns {
 		steps = append(steps, fmt.Sprintf(
 			"Write the calls to the %s service in %s, and set %s to its address.",
@@ -275,7 +277,6 @@ func (p *decoupledProject) report(w io.Writer) {
 	if len(missing) > 0 {
 		steps = append(steps, "Add what the lines listed above use to the stand-ins, or change those lines.")
 	}
-	steps = append(steps, "Copy what this project's cmd/main.go sets up, such as authentication middleware, TLS and limits: the new service starts without it.")
 	build := fmt.Sprintf("cd %s && go mod tidy && go build ./...", p.Output)
 	if inWorkspace() {
 		build = fmt.Sprintf("go work use %s && %s", p.Output, build)

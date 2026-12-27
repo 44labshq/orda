@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -36,10 +37,44 @@ func TestMainTemplateUsesSelectedTransport(t *testing.T) {
 					t.Errorf("generated main missing %q:\n%s", want, main.content)
 				}
 			}
-			for _, unwanted := range tt.doNotWant {
+			for _, unwanted := range append(tt.doNotWant, "authentication") {
 				if strings.Contains(string(main.content), unwanted) {
 					t.Errorf("generated main unexpectedly contains %q:\n%s", unwanted, main.content)
 				}
+			}
+		})
+	}
+}
+
+// TestDecoupleWarnsThatTheServiceIsOpen checks that both the first step and
+// the new cmd/main.go say that nothing checks who calls the service.
+func TestDecoupleWarnsThatTheServiceIsOpen(t *testing.T) {
+	for _, tt := range []struct {
+		name, router, transport string
+		want                    string // the line after the comment
+	}{
+		{"chi", routerChi, "http", "\thttpTransport := fwhttp.New("},
+		{"gin", routerGin, "http", "\thttpTransport := fwhttp.New("},
+		{"grpc", routerChi, "grpc", "\tgrpcTransport := fwgrpc.New("},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			startProject(t)
+			addModule(t, "user", ModuleConfig{Router: tt.router})
+			writeFixture(t, filepath.Join("internal", "modules", "user", "user_grpc.go"), "package user\n\nimport \"google.golang.org/grpc\"\n\nfunc (m *Module) RegisterGRPC(*grpc.Server) {}\n")
+
+			var summary bytes.Buffer
+			if err := DecoupleModule(&summary, "user", "example.com/app", DecoupleConfig{ModulePath: "example.com/user-service", Output: "output", Port: ":8081", Transport: tt.transport, Router: tt.router}); err != nil {
+				t.Fatal(err)
+			}
+			if want := "Next steps:\n\n  1. Copy what this project's cmd/main.go sets up, such as authentication middleware"; !strings.Contains(summary.String(), want) {
+				t.Errorf("summary missing %q:\n%s", want, summary.String())
+			}
+			main, err := os.ReadFile(filepath.Join("output", "cmd", "main.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "\n\n\t// This service has no authentication yet. Add what the original project's\n\t// cmd/main.go sets up, such as middleware, TLS and limits.\n" + tt.want; !strings.Contains(string(main), want) {
+				t.Errorf("main.go missing %q:\n%s", want, main)
 			}
 		})
 	}

@@ -111,7 +111,7 @@ func main() {
 		copies.String() + "  create ",
 		"Set up the copied packages in " + filepath.Join("output", "cmd", "main.go") + ", as this project does in these lines:\n" +
 			"       " + filepath.Join("cmd", "main.go") + ":13: db, err := database.Open(config.Config{})\n" +
-			"  3. ",
+			"  4. ",
 	} {
 		if !strings.Contains(summary.String(), want) {
 			t.Errorf("summary missing %q:\n%s", want, summary.String())

@@ -23,6 +23,7 @@ type projectData struct {
 	Router     string // chi or gin, for the HTTP transport
 	Transport  string // http or grpc
 	Port       string // the listen address, e.g. ":8080"
+	Decoupled  bool   // whether it's a module of another project
 }
 
 // CheckNewProject reports what NewProject would refuse, apart from the module
@@ -243,6 +244,21 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+{{- if eq .Router "chi" }}
+	router := chi.NewRouter()
+{{- else if eq .Router "gin" }}
+	// Gin starts in debug mode, which prints a warning and every route.
+	// Set GIN_MODE=debug to get that back.
+	if os.Getenv(gin.EnvGinMode) == "" {
+		gin.SetMode(gin.ReleaseMode)
+	}
+	router := gin.New()
+{{- end }}
+{{- if .Decoupled }}
+
+	// This service has no authentication yet. Add what the original project's
+	// cmd/main.go sets up, such as middleware, TLS and limits.
+{{- end }}
 {{- if eq .Transport "grpc" }}
 	grpcTransport := fwgrpc.New(fwgrpc.Config{
 		Addr: "{{ .Port }}",
@@ -251,16 +267,6 @@ func main() {
 		Transports: []fw.Transport{grpcTransport},
 	})
 {{- else }}
-{{- if eq .Router "chi" }}
-	router := chi.NewRouter()
-{{- else }}
-	// Gin starts in debug mode, which prints a warning and every route.
-	// Set GIN_MODE=debug to get that back.
-	if os.Getenv(gin.EnvGinMode) == "" {
-		gin.SetMode(gin.ReleaseMode)
-	}
-	router := gin.New()
-{{- end }}
 	httpTransport := fwhttp.New(fwrouter.NewAdapter(router), fwhttp.Config{
 		Addr: "{{ .Port }}",
 	})
