@@ -78,6 +78,14 @@ func TestOrderModulesRejectsInvalidGraphs(t *testing.T) {
 			},
 			want: "module dependency cycle: auth -> user -> auth",
 		},
+		{
+			name: "finalizer",
+			modules: []Module{struct {
+				Module
+				Finalizer
+			}{Module: &fakeModule{name: "audit"}}},
+			want: `module "audit" has a Finalize method, which fw calls only on application services`,
+		},
 	}
 
 	for _, tt := range tests {

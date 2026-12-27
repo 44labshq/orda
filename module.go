@@ -75,6 +75,9 @@ type Stopper interface {
 // covers their Close.
 // Declared dependencies needed during finalization must also be Finalizers.
 // Finalize and Close are skipped when shutdown aborts with active or uncertain work.
+//
+// A module can't be a Finalizer, and Start returns an error for one: the
+// application services that it uses may have closed by then.
 type Finalizer interface {
 	Finalize(ctx context.Context) error
 }

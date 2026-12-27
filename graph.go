@@ -23,6 +23,9 @@ func orderModules(modules []Module) ([]Module, map[ModuleName][]ModuleName, erro
 		if _, exists := byName[name]; exists {
 			return nil, nil, fmt.Errorf("module name %q is registered more than once", name)
 		}
+		if _, ok := module.(Finalizer); ok {
+			return nil, nil, fmt.Errorf("module %q has a Finalize method, which fw calls only on application services: use Stop or Close", name)
+		}
 		byName[name] = module
 	}
 

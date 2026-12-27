@@ -60,8 +60,9 @@
 // If something doesn't stop or close in time, fw leaves everything open that it
 // may still use, and Start returns an error that matches [ErrShutdownIncomplete].
 //
-// fw checks the health of application services and closes them. A module does
-// both for the services that it registers, in its own Health and Close.
+// fw calls these hooks on modules and application services, and not on the
+// services that a module registers. What they need, the module does in its own
+// Run, Stop, Health and Close.
 //
 // # Transports
 //
