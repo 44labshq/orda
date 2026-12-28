@@ -56,7 +56,7 @@ func TestDevStopsAirAndWaitsForIt(t *testing.T) {
 		t.Run(signal, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			writeCLIFile(t, "go.mod", "module example.com/app\n")
-			script := "trap 'sleep 0.3; touch stopped; kill $!; exit' INT\nkill -" + signal + " $PPID\nsleep 5 & wait\n"
+			script := "trap 'sleep 0.3; touch stopped; kill $!; exit 0' INT\nkill -" + signal + " $PPID\nsleep 5 & wait\n"
 			if err := runInterrupted(t, "air", script, "dev"); err != nil {
 				t.Errorf("fw dev = %v", err)
 			}
