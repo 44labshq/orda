@@ -1,4 +1,4 @@
-package fwhttp
+package ordahttp
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"github.com/charlesonunze/fw"
+	"github.com/44labshq/orda"
 )
 
 // recoverPanics logs a panic from next with its stack and answers 500.
@@ -32,7 +32,7 @@ func recoverPanics(transport string, logger *slog.Logger, next http.Handler) htt
 			if recovered == http.ErrAbortHandler {
 				panic(recovered)
 			}
-			panicErr := &fw.PanicError{Value: recovered, Stack: debug.Stack()}
+			panicErr := &orda.PanicError{Value: recovered, Stack: debug.Stack()}
 			logger.Error("recovered panic",
 				"transport", transport,
 				"method", r.Method,

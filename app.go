@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import (
 	"cmp"
@@ -44,7 +44,7 @@ type Config struct {
 	Transports []Transport
 	// ShutdownTimeout bounds shutdown. Zero defaults to 30 seconds. After half
 	// of it, the HTTP and gRPC transports cancel the requests that still run.
-	// After all of it, fw stops waiting for a hook that hasn't returned, and
+	// After all of it, orda stops waiting for a hook that hasn't returned, and
 	// Start returns ErrShutdownIncomplete.
 	ShutdownTimeout time.Duration
 	// FinalizationTimeout caps the shared Finalizer phase. Zero defaults to five
@@ -81,11 +81,11 @@ func (a *App) RegisterService(svc Service, options ...RegistrationOption) error 
 	a.lifecycleMu.Lock()
 	defer a.lifecycleMu.Unlock()
 	if a.state != appStateNew {
-		return fmt.Errorf("fw: register application service: application is %s; register services before Start", a.state)
+		return fmt.Errorf("orda: register application service: application is %s; register services before Start", a.state)
 	}
 	registration, err := a.services.registerApplication(svc, options...)
 	if err != nil {
-		return fmt.Errorf("fw: register application service: %w", err)
+		return fmt.Errorf("orda: register application service: %w", err)
 	}
 	a.applicationServices = append(a.applicationServices, applicationService{
 		Service:      svc,
@@ -96,14 +96,14 @@ func (a *App) RegisterService(svc Service, options ...RegistrationOption) error 
 }
 
 // RegisterModules adds modules to the app. Argument order does not control
-// lifecycle order; fw derives that from each module's Imports declaration.
+// lifecycle order; orda derives that from each module's Imports declaration.
 // Call RegisterModules before Start: afterwards it returns an error, because
 // the modules would never be started or closed. It is safe for concurrent use.
 func (a *App) RegisterModules(modules ...Module) error {
 	a.lifecycleMu.Lock()
 	defer a.lifecycleMu.Unlock()
 	if a.state != appStateNew {
-		return fmt.Errorf("fw: register modules: application is %s; register modules before Start", a.state)
+		return fmt.Errorf("orda: register modules: application is %s; register modules before Start", a.state)
 	}
 	a.modules = append(a.modules, modules...)
 	return nil
@@ -150,7 +150,7 @@ func (a *App) registerModules(ctx context.Context) error {
 		deps := a.moduleDeps(mod)
 		register := func(context.Context) error { return mod.Register(deps) }
 		if err := a.callWithin(ctx, a.shutdownTimeout, "module", string(name), "Register", register); err != nil {
-			return fmt.Errorf("fw: register module %q: %w", name, err)
+			return fmt.Errorf("orda: register module %q: %w", name, err)
 		}
 	}
 	return nil
@@ -165,7 +165,7 @@ func (a *App) initModules(ctx context.Context) error {
 		deps := a.moduleDeps(mod)
 		init := func(ctx context.Context) error { return mod.Init(ctx, deps) }
 		if err := a.callWithin(ctx, a.shutdownTimeout, "module", string(name), "Init", init); err != nil {
-			return fmt.Errorf("fw: initialize module %q: %w", name, err)
+			return fmt.Errorf("orda: initialize module %q: %w", name, err)
 		}
 	}
 	return nil
@@ -188,7 +188,7 @@ func (a *App) closeResources(ctx context.Context) error {
 		a.logger.Info("closing module", "module", name)
 		err := a.callClose(ctx, "module", string(name), mod.Close)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("fw: close module %q: %w", name, err))
+			errs = append(errs, fmt.Errorf("orda: close module %q: %w", name, err))
 		}
 		if errors.Is(err, errHookRunning) {
 			return errors.Join(errs...)
@@ -202,7 +202,7 @@ func (a *App) closeResources(ctx context.Context) error {
 		a.logger.Info("closing service", "service", name)
 		err := a.callClose(ctx, "service", name, svc.Close)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("fw: close application service %q: %w", name, err))
+			errs = append(errs, fmt.Errorf("orda: close application service %q: %w", name, err))
 		}
 		if errors.Is(err, errHookRunning) {
 			return errors.Join(errs...)
@@ -224,12 +224,12 @@ func (a *App) finalizeApplicationServices(ctx context.Context) error {
 		name := svc.Name()
 		err := a.callWithin(ctx, stopGrace, "service", name, "Finalize", finalizer.Finalize)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("fw: finalize application service %q: %w", name, err))
+			errs = append(errs, fmt.Errorf("orda: finalize application service %q: %w", name, err))
 		}
 		if !errors.Is(err, errHookRunning) {
 			err = a.callClose(ctx, "service", name, svc.Close)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("fw: close application service %q: %w", name, err))
+				errs = append(errs, fmt.Errorf("orda: close application service %q: %w", name, err))
 			}
 		}
 		if errors.Is(err, errHookRunning) {

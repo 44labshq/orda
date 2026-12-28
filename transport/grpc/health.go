@@ -1,9 +1,9 @@
-package fwgrpc
+package ordagrpc
 
 import (
 	"context"
 
-	"github.com/charlesonunze/fw"
+	"github.com/44labshq/orda"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpc_health_v1 "google.golang.org/grpc/health/grpc_health_v1"
@@ -12,10 +12,10 @@ import (
 
 type healthServer struct {
 	grpc_health_v1.UnimplementedHealthServer
-	evaluate func(context.Context) fw.HealthReport
+	evaluate func(context.Context) orda.HealthReport
 }
 
-func registerHealth(server *grpc.Server, evaluate func(context.Context) fw.HealthReport) {
+func registerHealth(server *grpc.Server, evaluate func(context.Context) orda.HealthReport) {
 	if _, registered := server.GetServiceInfo()[grpc_health_v1.Health_ServiceDesc.ServiceName]; registered {
 		return
 	}

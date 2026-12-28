@@ -1,0 +1,52 @@
+package generator
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestNativeHTTPDecoupling(t *testing.T) {
+	if testing.Short() {
+		t.Skip("generated application integration test")
+	}
+	t.Setenv("GOWORK", "off")
+	for _, router := range []string{routerChi, routerGin} {
+		t.Run(router, func(t *testing.T) {
+			startProject(t)
+			if err := writeRouterMetadata(".", router); err != nil {
+				t.Fatal(err)
+			}
+			addModule(t, "user", ModuleConfig{})
+			writeDecoupleAssetFixture(t)
+			output := filepath.Join("microservices", "user")
+			if err := DecoupleModule(io.Discard, "user", "example.com/app", DecoupleConfig{ModulePath: "example.com/user-service", Output: output, Port: ":8081", Transport: "http", LocalOrda: frameworkRoot(t)}); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := ResolveRouter(output, ""); err != nil || got != router {
+				t.Fatalf("router = %q, %v", got, err)
+			}
+			writeNativeRouteTest(t, output, "example.com/user-service/internal/modules/user", router)
+			if err := runGo(output, "mod", "tidy"); err != nil {
+				t.Fatal(err)
+			}
+			if err := runGo(output, "test", "./..."); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDecoupleRejectsWrongNativeRouterBeforeWriting(t *testing.T) {
+	t.Chdir(t.TempDir())
+	addModule(t, "user", ModuleConfig{Router: routerGin})
+	err := DecoupleModule(io.Discard, "user", "example.com/app", DecoupleConfig{ModulePath: "example.com/user-service", Output: "output", Port: ":8081", Transport: "http", Router: routerChi})
+	if err == nil || !strings.Contains(err.Error(), "ordachi.Module") {
+		t.Fatalf("error = %v", err)
+	}
+	if _, err := os.Stat("output"); !os.IsNotExist(err) {
+		t.Fatalf("created output: %v", err)
+	}
+}

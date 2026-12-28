@@ -1,4 +1,4 @@
-package fwhttp
+package ordahttp
 
 import (
 	"errors"
@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"reflect"
 
-	"github.com/charlesonunze/fw"
+	"github.com/44labshq/orda"
 )
 
 // Adapter connects a native router to the HTTP transport. It owns route
@@ -14,7 +14,7 @@ import (
 // reject incompatible RegisterRoutes signatures before registering any routes.
 type Adapter interface {
 	http.Handler
-	RegisterModules([]fw.Module) error
+	RegisterModules([]orda.Module) error
 }
 
 // RouteChecker is an optional Adapter method set. With it, Prepare fails when
@@ -29,7 +29,7 @@ type RouteChecker interface {
 // RegisterModules validates and registers native HTTP modules for router R.
 // Modules without RegisterRoutes are ignored. Adapters use this helper to
 // reject a mismatched router without invoking methods through reflection.
-func RegisterModules[R any](modules []fw.Module, router R) error {
+func RegisterModules[R any](modules []orda.Module, router R) error {
 	type httpModule interface{ RegisterRoutes(R) }
 	for _, module := range modules {
 		if module == nil {
@@ -53,7 +53,7 @@ func RegisterModules[R any](modules []fw.Module, router R) error {
 
 // registerRoutes adds the module's name to a panic, because routers panic on
 // routes that conflict, and only mention the path.
-func registerRoutes(module fw.ModuleName, register func()) {
+func registerRoutes(module orda.ModuleName, register func()) {
 	defer func() {
 		recovered := recover()
 		if recovered == nil {

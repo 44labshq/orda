@@ -1,12 +1,12 @@
-module github.com/charlesonunze/fw/adapters/chi
+module github.com/44labshq/orda/adapters/chi
 
 go 1.26.10
 
 toolchain go1.26.12
 
 require (
-	github.com/charlesonunze/fw v0.6.0
+	github.com/44labshq/orda v0.7.0
 	github.com/go-chi/chi/v5 v5.5.0
 )
 
-replace github.com/charlesonunze/fw => ../../
+replace github.com/44labshq/orda => ../../

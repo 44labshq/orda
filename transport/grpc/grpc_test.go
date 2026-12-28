@@ -1,4 +1,4 @@
-package fwgrpc
+package ordagrpc
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charlesonunze/fw"
+	"github.com/44labshq/orda"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -31,20 +31,20 @@ type testModule struct {
 	registrations int
 }
 
-func (*testModule) Name() fw.ModuleName                  { return "user" }
-func (*testModule) Imports() []fw.ModuleName             { return nil }
-func (*testModule) Register(*fw.Deps) error              { return nil }
-func (*testModule) Init(context.Context, *fw.Deps) error { return nil }
-func (*testModule) Health(context.Context) error         { return nil }
-func (*testModule) Close() error                         { return nil }
-func (m *testModule) RegisterGRPC(*grpc.Server)          { m.registrations++ }
+func (*testModule) Name() orda.ModuleName                  { return "user" }
+func (*testModule) Imports() []orda.ModuleName             { return nil }
+func (*testModule) Register(*orda.Deps) error              { return nil }
+func (*testModule) Init(context.Context, *orda.Deps) error { return nil }
+func (*testModule) Health(context.Context) error           { return nil }
+func (*testModule) Close() error                           { return nil }
+func (m *testModule) RegisterGRPC(*grpc.Server)            { m.registrations++ }
 
-func testDeps(modules ...fw.Module) fw.TransportDeps {
-	return fw.TransportDeps{
+func testDeps(modules ...orda.Module) orda.TransportDeps {
+	return orda.TransportDeps{
 		Modules: modules,
 		Logger:  testLogger(),
-		Health: func(context.Context) fw.HealthReport {
-			return fw.HealthReport{Healthy: true, Modules: map[string]bool{}}
+		Health: func(context.Context) orda.HealthReport {
+			return orda.HealthReport{Healthy: true, Modules: map[string]bool{}}
 		},
 	}
 }
@@ -68,7 +68,7 @@ func TestPrepareUsesDefaultsAndRegistersGRPCModules(t *testing.T) {
 	}
 }
 
-type incompatibleModule struct{ fw.Module }
+type incompatibleModule struct{ orda.Module }
 
 func (incompatibleModule) RegisterGRPC(grpc.ServiceRegistrar) {}
 
@@ -152,8 +152,8 @@ func TestHealthServiceReportsOverallApplicationHealth(t *testing.T) {
 	var degraded atomic.Bool
 	healthy.Store(true)
 	deps := testDeps()
-	deps.Health = func(context.Context) fw.HealthReport {
-		return fw.HealthReport{
+	deps.Health = func(context.Context) orda.HealthReport {
+		return orda.HealthReport{
 			Healthy:  healthy.Load(),
 			Degraded: degraded.Load(),
 			Modules:  map[string]bool{"user": healthy.Load()},
@@ -461,7 +461,7 @@ func (*panickingModule) RegisterGRPC(server *grpc.Server) {
 }
 
 // serveTransport prepares and runs transport, and stops it when the test ends.
-func serveTransport(t *testing.T, transport *Transport, deps fw.TransportDeps) *grpc.ClientConn {
+func serveTransport(t *testing.T, transport *Transport, deps orda.TransportDeps) *grpc.ClientConn {
 	t.Helper()
 	if err := transport.Prepare(context.Background(), deps); err != nil {
 		t.Fatalf("Prepare() error = %v", err)
@@ -518,7 +518,7 @@ func TestRecoversPanicsInRPCHandlers(t *testing.T) {
 	}
 	for i, method := range []string{"/grpc.health.v1.Health/Check", "/grpc.health.v1.Health/Watch"} {
 		entry := entries[i]
-		var panicErr *fw.PanicError
+		var panicErr *orda.PanicError
 		err, _ := entry.args["error"].(error)
 		if entry.msg != "recovered panic" || entry.args["method"] != method || entry.args["transport"] != defaultName ||
 			!errors.As(err, &panicErr) || !strings.Contains(fmt.Sprint(entry.args["stack"]), "grpc_test.go") {

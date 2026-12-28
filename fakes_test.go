@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import (
 	"context"
@@ -9,10 +9,10 @@ import (
 	"sync"
 )
 
-// Each fake records the hooks that fw calls on it, such as "stop module user",
-// and then does what the test set for that hook. By default Run waits until its
-// context ends, and the other hooks succeed. Health and Run aren't recorded,
-// because fw calls them at the same time as other hooks.
+// Each fake records the hooks that orda calls on it, such as "stop module
+// user", and then does what the test set for that hook. By default Run waits
+// until its context ends, and the other hooks succeed. Health and Run aren't
+// recorded, because orda calls them at the same time as other hooks.
 
 // fakeModule is a Module, a Runner and a Stopper. It's only a Module inside a
 // plainModule.

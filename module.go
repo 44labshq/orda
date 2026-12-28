@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import "context"
 
@@ -16,12 +16,14 @@ type Module interface {
 
 	// Imports declares the modules whose services this module can resolve.
 	// Imports are direct-only: importing auth does not grant access to modules
-	// imported by auth. fw validates and orders the graph before registration.
+	// imported by auth. orda validates and orders the graph before
+	// registration.
 	Imports() []ModuleName
 
-	// Register constructs and exposes the module's services. fw calls Register
-	// in dependency order before calling Init. Application services and services
-	// exposed by directly imported modules are already available in deps.
+	// Register constructs and exposes the module's services. orda calls
+	// Register in dependency order before calling Init. Application services
+	// and services exposed by directly imported modules are already available
+	// in deps.
 	Register(deps *Deps) error
 
 	// Init performs post-registration setup. All module services are complete and
@@ -29,7 +31,7 @@ type Module interface {
 	// interrupted or application shutdown begins.
 	Init(ctx context.Context, deps *Deps) error
 
-	// Health reports whether the module is healthy. fw aggregates results for
+	// Health reports whether the module is healthy. orda aggregates results for
 	// the configured HTTP readiness and gRPC health services, running every
 	// check concurrently with a five-second deadline and never running the same
 	// check twice at once. It must honor context cancellation. Return nil if
@@ -56,11 +58,11 @@ type Runner interface {
 // Stopper is implemented when cancellation alone is insufficient to quiesce
 // active work. Stop runs before dependencies are stopped or closed and must
 // honor ctx. A non-nil error aborts remaining teardown because completion is
-// uncertain. If the component also implements Runner, fw waits for Run to return
-// before stopping its dependencies. Otherwise, Stop must return nil only after
-// all owned work has stopped.
+// uncertain. If the component also implements Runner, orda waits for Run to
+// return before stopping its dependencies. Otherwise, Stop must return nil only
+// after all owned work has stopped.
 //
-// When startup fails, fw calls Stop on the modules it initialized, but not on
+// When startup fails, orda calls Stop on the modules it initialized, but not on
 // application services, which never ran: their Close must be enough. It never
 // calls Stop on a Finalizer.
 type Stopper interface {

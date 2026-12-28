@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import (
 	"context"
@@ -12,11 +12,11 @@ import (
 // stopGrace is how long a hook may take to return after its time to stop is up.
 const stopGrace = time.Second
 
-var errStopRequested = errors.New("fw: stop requested")
+var errStopRequested = errors.New("orda: stop requested")
 
-// ErrShutdownIncomplete means fw could not confirm that all work stopped.
+// ErrShutdownIncomplete means orda could not confirm that all work stopped.
 // Remaining resources and finalizers are left open for process-level termination.
-var ErrShutdownIncomplete = errors.New("fw: shutdown incomplete")
+var ErrShutdownIncomplete = errors.New("orda: shutdown incomplete")
 
 type appState string
 
@@ -34,15 +34,17 @@ const (
 // fails. With no transports configured, Start runs a worker-only application.
 // An App can be started only once.
 //
-// A panic in a hook, runner or transport that fw calls is recovered, logged with
-// its stack, and handled like an error returned by that code; see PanicError.
+// A panic in a hook, runner or transport that orda calls is recovered, logged
+// with its stack, and handled like an error returned by that code; see
+// PanicError.
 //
-// The caller reports returned errors; fw logs lifecycle events and operational
-// warnings, not the terminal result. Use stderr or a logger that outlives the app:
-// managed logging services may already be closed when Start returns.
+// The caller reports returned errors; orda logs lifecycle events and
+// operational warnings, not the terminal result. Use stderr or a logger that
+// outlives the app: managed logging services may already be closed when Start
+// returns.
 func (a *App) Start(ctx context.Context) error {
 	if ctx == nil {
-		return errors.New("fw: start context is nil")
+		return errors.New("orda: start context is nil")
 	}
 
 	runtimeCtx, cancelRuntime := context.WithCancelCause(ctx)
@@ -52,7 +54,7 @@ func (a *App) Start(ctx context.Context) error {
 	}
 
 	if err := a.call("phase", "setup", "Name and Imports", a.setup); err != nil {
-		err = fmt.Errorf("fw: %w", err)
+		err = fmt.Errorf("orda: %w", err)
 		return a.shutdownStartup(shutdownTrigger{cause: err}, err, nil)
 	}
 	if trigger, ok := a.pendingShutdown(ctx); ok {
@@ -108,7 +110,7 @@ func (a *App) Start(ctx context.Context) error {
 // Elsewhere, use go app.Stop(context.Background()).
 func (a *App) Stop(ctx context.Context) error {
 	if ctx == nil {
-		return errors.New("fw: stop context is nil")
+		return errors.New("orda: stop context is nil")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -130,7 +132,7 @@ func (a *App) requestStop(ctx context.Context) error {
 	a.lifecycleMu.Lock()
 	defer a.lifecycleMu.Unlock()
 	if a.state == appStateNew {
-		return errors.New("fw: application has not been started")
+		return errors.New("orda: application has not been started")
 	}
 	if a.stopContext != nil || (a.state != appStateStarting && a.state != appStateRunning) {
 		return nil
@@ -152,7 +154,7 @@ func (a *App) beginStart(cancelRuntime context.CancelCauseFunc) error {
 	}
 	a.lifecycleMu.Unlock()
 	if state != appStateNew {
-		return fmt.Errorf("fw: application cannot start from %s state", state)
+		return fmt.Errorf("orda: application cannot start from %s state", state)
 	}
 	a.logTransition(appStateNew, appStateStarting)
 	return nil
@@ -338,7 +340,7 @@ func (a *App) stopModules(ctx context.Context, runners map[ModuleName]<-chan str
 		if stopper, ok := module.(Stopper); ok {
 			a.logger.Info("stopping module", "module", name)
 			if err := a.callWithin(ctx, stopGrace, "module", string(name), "Stop", stopper.Stop); err != nil {
-				return fmt.Errorf("fw: stop module %q: %w", name, err)
+				return fmt.Errorf("orda: stop module %q: %w", name, err)
 			}
 		}
 		if err := waitForComponents(ctx, runners[name], fmt.Sprintf("module runner %q", name)); err != nil {
@@ -354,7 +356,7 @@ func (a *App) stopApplicationServices(ctx context.Context, runners map[string]<-
 		if stopper, ok := service.Service.(Stopper); ok && !service.finalizes() {
 			a.logger.Info("stopping service", "service", name)
 			if err := a.callWithin(ctx, stopGrace, "service", name, "Stop", stopper.Stop); err != nil {
-				return fmt.Errorf("fw: stop application service %q: %w", name, err)
+				return fmt.Errorf("orda: stop application service %q: %w", name, err)
 			}
 		}
 		if err := waitForComponents(ctx, runners[name], fmt.Sprintf("application service runner %q", name)); err != nil {
@@ -377,7 +379,7 @@ func waitForComponents(ctx context.Context, done <-chan struct{}, name string) e
 		case <-done:
 			return nil
 		default:
-			return fmt.Errorf("fw: wait for %s: %w", name, ctx.Err())
+			return fmt.Errorf("orda: wait for %s: %w", name, ctx.Err())
 		}
 	}
 }
@@ -395,7 +397,7 @@ func (a *App) prepareTransports(ctx context.Context) ([]Transport, error) {
 		a.logger.Info("preparing transport", "transport", name)
 		prepare := func(ctx context.Context) error { return transport.Prepare(ctx, deps) }
 		if err := a.callWithin(ctx, a.shutdownTimeout, "transport", name, "Prepare", prepare); err != nil {
-			return a.transports[:i], fmt.Errorf("fw: prepare transport %q: %w", name, err)
+			return a.transports[:i], fmt.Errorf("orda: prepare transport %q: %w", name, err)
 		}
 	}
 	return a.transports, nil
@@ -471,7 +473,7 @@ func (g *componentGroup) recordEnd(ctx context.Context, name string, err error) 
 	if err == nil {
 		err = errors.New("stopped unexpectedly")
 	}
-	err = fmt.Errorf("fw: %s: %w", name, err)
+	err = fmt.Errorf("orda: %s: %w", name, err)
 	g.mu.Lock()
 	g.failureErrors = append(g.failureErrors, err)
 	g.mu.Unlock()
@@ -492,7 +494,7 @@ func (a *App) stopTransports(ctx context.Context, transports []Transport) error 
 			name := transport.Name()
 			a.logger.Info("stopping transport", "transport", name)
 			if err := a.callWithin(ctx, stopGrace, "transport", name, "Stop", transport.Stop); err != nil {
-				errs[i] = fmt.Errorf("fw: stop transport %q: %w", name, err)
+				errs[i] = fmt.Errorf("orda: stop transport %q: %w", name, err)
 			}
 		})
 	}

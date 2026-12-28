@@ -1,11 +1,11 @@
-package fw
+package orda
 
 import (
 	"log/slog"
 	"os"
 )
 
-// Logger is the logger fw passes to modules.
+// Logger is the logger orda passes to modules.
 //
 // Deprecated: Use *slog.Logger. Logger will be removed in v0.7.0.
 type Logger = *slog.Logger

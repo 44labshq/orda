@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import (
 	"reflect"
@@ -84,7 +84,7 @@ func TestOrderModulesRejectsInvalidGraphs(t *testing.T) {
 				Module
 				Finalizer
 			}{Module: &fakeModule{name: "audit"}}},
-			want: `module "audit" has a Finalize method, which fw calls only on application services`,
+			want: `module "audit" has a Finalize method, which orda calls only on application services`,
 		},
 	}
 

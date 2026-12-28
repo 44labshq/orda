@@ -1,11 +1,11 @@
-module github.com/charlesonunze/fw/transport/grpc
+module github.com/44labshq/orda/transport/grpc
 
 go 1.26.10
 
 toolchain go1.26.12
 
 require (
-	github.com/charlesonunze/fw v0.6.0
+	github.com/44labshq/orda v0.7.0
 	google.golang.org/grpc v1.86.0
 )
 
@@ -17,4 +17,4 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace github.com/charlesonunze/fw => ../../
+replace github.com/44labshq/orda => ../../

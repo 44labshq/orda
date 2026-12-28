@@ -1,4 +1,4 @@
-// Package fwhttp serves the modules of an fw application over HTTP.
+// Package ordahttp serves the modules of an orda application over HTTP.
 //
 // A [Transport] owns one HTTP server. An [Adapter] connects it to the router
 // that the modules use: package adapters/chi is for chi, and adapters/gin for
@@ -6,7 +6,7 @@
 //
 // The transport also answers the health endpoints, recovers panics in handlers
 // and limits the size of request bodies. See [Config] and [HealthConfig].
-package fwhttp
+package ordahttp
 
 import (
 	"cmp"
@@ -22,7 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/charlesonunze/fw"
+	"github.com/44labshq/orda"
 )
 
 const (
@@ -124,7 +124,7 @@ func (t *Transport) Addr() net.Addr {
 
 // Prepare registers module routes, builds the handler chain, and binds the
 // listener before any application runner starts.
-func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
+func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -287,4 +287,4 @@ func closeListener(listener net.Listener) error {
 	return nil
 }
 
-var _ fw.Transport = (*Transport)(nil)
+var _ orda.Transport = (*Transport)(nil)

@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import (
 	"context"
@@ -204,23 +204,23 @@ func TestShutdownAbortsStopErrors(t *testing.T) {
 	}
 }
 
-// A hook may never return, so fw stops waiting for it.
+// A hook may never return, so orda stops waiting for it.
 func TestShutdownLeavesAStuckHookBehind(t *testing.T) {
 	const timeout = 10 * time.Second
 	for hook, want := range map[string]struct {
 		err  string
 		wait time.Duration
 	}{
-		"register":          {`fw: register module "user"`, timeout},
-		"init":              {`fw: initialize module "user"`, timeout},
-		"prepare":           {`fw: prepare transport "http"`, timeout},
-		"stop transport":    {`fw: stop transport "http"`, timeout + stopGrace},
-		"stop module":       {`fw: stop module "user"`, timeout + stopGrace},
-		"stop service":      {`fw: stop application service "river"`, timeout + stopGrace},
-		"close module":      {`fw: close module "user"`, timeout + stopGrace},
-		"close service":     {`fw: close application service "river"`, timeout + stopGrace},
-		"finalize services": {`fw: finalize application service "traces"`, timeout + stopGrace},
-		"close finalizer":   {`fw: close application service "traces"`, timeout + stopGrace},
+		"register":          {`orda: register module "user"`, timeout},
+		"init":              {`orda: initialize module "user"`, timeout},
+		"prepare":           {`orda: prepare transport "http"`, timeout},
+		"stop transport":    {`orda: stop transport "http"`, timeout + stopGrace},
+		"stop module":       {`orda: stop module "user"`, timeout + stopGrace},
+		"stop service":      {`orda: stop application service "river"`, timeout + stopGrace},
+		"close module":      {`orda: close module "user"`, timeout + stopGrace},
+		"close service":     {`orda: close application service "river"`, timeout + stopGrace},
+		"finalize services": {`orda: finalize application service "traces"`, timeout + stopGrace},
+		"close finalizer":   {`orda: close application service "traces"`, timeout + stopGrace},
 	} {
 		t.Run(hook, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -299,7 +299,7 @@ func TestShutdownLeavesAStuckHookBehind(t *testing.T) {
 				if last == "" {
 					assertNoShutdownCleanup(t, events)
 				} else if got := events[len(events)-1]; got != last {
-					t.Errorf("fw went on with %q, although %q was still running", got, last)
+					t.Errorf("orda went on with %q, although %q was still running", got, last)
 				}
 			})
 		})
