@@ -2,6 +2,7 @@ package generator
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,9 +11,10 @@ import (
 
 // billingModule is a hand-written module whose Service uses what a
 // generated one doesn't: an embedded interface, unnamed, variadic and named
-// parameters, parameters named like what a stub uses, named results,
+// parameters, names that a stub and its receiver would hide, named results,
 // methods without an error result, a generic type, a type from another
-// package under two names, and errors made both ways.
+// package under two names, errors made in each way, and types with methods,
+// constants, and what those need.
 var billingModule = map[string]string{
 	"billing.go": `package billing
 
@@ -39,6 +41,38 @@ type (
 	Status string
 )
 
+const (
+	// StatusOpen is that of an account in use.
+	StatusOpen   Status = "open"
+	StatusClosed Status = "closed" // for good
+)
+
+var chargeable = map[Status]bool{StatusOpen: true}
+
+// Chargeable reports whether an account can be charged.
+func (s Status) Chargeable() bool { return chargeable[s] }
+
+// Level is how far an account is trusted.
+type Level int
+
+// The levels start at 1.
+const (
+	LevelNew Level = iota + 1
+	LevelTrusted
+)
+
+const keySize = 4
+
+const c = 3 // currencies
+
+// LimitError says which limit a charge is over.
+type LimitError struct{ Limit Limit }
+
+// Error returns the limit in units.
+func (e *LimitError) Error() string { return "over " + units(e.Limit.Max) }
+
+func units(cents Money) string { return fmt.Sprintf("%d.%02d", cents/100, cents%100) }
+
 // Page is one page of results.
 type Page[T any] struct {
 	Items []T
@@ -53,8 +87,8 @@ type Reader interface {
 var (
 	// ErrClosed reports a closed account.
 	ErrClosed = errors.New("account closed")
-	// ErrLimit reports a spend over the limit.
-	ErrLimit = fmt.Errorf("over the limit: %w", ErrClosed)
+	// ErrFrozen reports an account that can't be used.
+	ErrFrozen = fmt.Errorf("account frozen: %w", errInternal)
 
 	errInternal  = errors.New("internal")
 	defaultLimit = Limit{Max: 100}
@@ -70,8 +104,10 @@ type Service interface {
 	Notify(ctx context.Context, errors []string, fmt string) error
 	Touch(c context.Context) error
 	Count() int
-	Archive(context.Context, [4]byte) struct{ OK bool }
+	Archive(context.Context, [keySize]byte) struct{ OK bool }
+	Trust(ctx context.Context, id string) (Level, error)
 	History(ctx context.Context) (Page[Account], error)
+	Rates(context.Context) ([c]Money, error)
 }
 
 // ledger isn't part of the contract.
@@ -95,14 +131,18 @@ type Account struct {
 `,
 }
 
+// allowEveryImport is for a new project that has every package.
+func allowEveryImport(string) error { return nil }
+
 func TestStandInCopiesTheContract(t *testing.T) {
-	startProject(t, "order-item")
+	startProject(t)
+	addModule(t, "order-item", ModuleConfig{Transport: ModuleTransportNone})
 	for _, tt := range []struct{ transport, envVar, client string }{
 		{"http", "ORDER_ITEM_URL", "Timeout: 10 * time.Second"},
-		{"grpc", "ORDER_ITEM_ADDR", `credentials.NewClientTLSFromCert(nil, "")`},
+		{"grpc", "ORDER_ITEM_ADDR", "insecure.NewCredentials()"},
 	} {
 		t.Run(tt.transport, func(t *testing.T) {
-			standIn, err := newStandIn("orderitem", tt.transport)
+			standIn, err := newStandIn("orderitem", tt.transport, allowEveryImport)
 			if err != nil {
 				t.Fatalf("newStandIn() error = %v", err)
 			}
@@ -161,7 +201,8 @@ func TestStandInsCompile(t *testing.T) {
 	}
 	t.Setenv("GOWORK", "off")
 	root := frameworkRoot(t)
-	startProject(t, "user")
+	startProject(t)
+	addModule(t, "user", ModuleConfig{Transport: ModuleTransportNone})
 	for path, content := range billingModule {
 		writeFixture(t, filepath.Join("internal", "modules", "billing", path), content)
 	}
@@ -172,6 +213,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charlesonunze/fw"
 )
@@ -206,10 +248,44 @@ func TestStandIn(t *testing.T) {
 	if err := module.Health(t.Context()); err != nil {
 		t.Errorf("Health() error = %v", err)
 	}
+	TIMEOUT
 	if err := module.Close(); err != nil {
 		t.Errorf("Close() error = %v", err)
 	}
 	EXTRA
+}
+`
+	// fw dec writes servers without TLS, and a client has to reach them.
+	const grpcTest = `package PACKAGE
+
+import (
+	"net"
+	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+)
+
+func TestClientReachesAServerWithoutTLS(t *testing.T) {
+	listener, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	healthpb.RegisterHealthServer(server, health.NewServer())
+	go func() { _ = server.Serve(listener) }()
+	defer server.Stop()
+
+	service, err := NewClient(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	checks := healthpb.NewHealthClient(service.(*client).conn)
+	if _, err := checks.Check(t.Context(), &healthpb.HealthCheckRequest{}); err != nil {
+		t.Errorf("Check() error = %v", err)
+	}
 }
 `
 	for _, transport := range []string{"http", "grpc"} {
@@ -226,16 +302,46 @@ replace github.com/charlesonunze/fw => `+root+"\n")
 			if transport == "grpc" {
 				address, suffix = "localhost:1", "_ADDR"
 			}
+			// A service that hangs must not hang the ones that call it.
+			timeout := `if got := service.(*client).http.Timeout; got != 10*time.Second {
+		t.Errorf("requests time out after %v, want 10 seconds", got)
+	}`
+			if transport == "grpc" {
+				timeout = `conn := service.(*client).conn
+	conn.Connect() // it has a config once it has looked up the address
+	var timeout *time.Duration
+	for range 500 {
+		if timeout = conn.GetMethodConfig("/any.v1.Service/Method").Timeout; timeout != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if timeout == nil || *timeout != 10*time.Second {
+		t.Errorf("calls time out after %v, want 10 seconds", timeout)
+	}`
+			}
 			for _, dep := range []struct{ dir, call, extra string }{
 				{"user", `_, err = service.GetByID(t.Context(), "1")`, ""},
-				{"billing", `_, _, err = service.Status(t.Context(), "1")`, `defer func() {
+				{"billing", `_, _, err = service.Status(t.Context(), "1")`, `if !StatusOpen.Chargeable() || StatusClosed.Chargeable() {
+		t.Error("the copy of Chargeable is wrong")
+	}
+	if LevelTrusted != 2 {
+		t.Errorf("LevelTrusted = %d", LevelTrusted)
+	}
+	if got := (&LimitError{Limit: Limit{Max: 250}}).Error(); got != "over 2.50" {
+		t.Errorf("Error() = %q", got)
+	}
+	if !errors.Is(ErrFrozen, errInternal) {
+		t.Errorf("ErrFrozen = %v", ErrFrozen)
+	}
+	defer func() {
 		if recover() == nil {
 			t.Error("Count() didn't panic")
 		}
 	}()
 	service.Count()`},
 			} {
-				standIn, err := newStandIn(dep.dir, transport)
+				standIn, err := newStandIn(dep.dir, transport, allowEveryImport)
 				if err != nil {
 					t.Fatalf("newStandIn(%s) error = %v", dep.dir, err)
 				}
@@ -247,9 +353,13 @@ replace github.com/charlesonunze/fw => `+root+"\n")
 					"ENV", strings.ToUpper(dep.dir)+suffix,
 					"ADDRESS", address,
 					"CALL", dep.call,
+					"TIMEOUT", timeout,
 					"EXTRA", dep.extra,
 				).Replace(standInTest)
 				writeFixture(t, filepath.Join(workspace, "internal", "modules", dep.dir, "standin_test.go"), test)
+				if transport == "grpc" {
+					writeFixture(t, filepath.Join(workspace, "internal", "modules", dep.dir, "grpc_test.go"), strings.ReplaceAll(grpcTest, "PACKAGE", dep.dir))
+				}
 			}
 			for _, args := range [][]string{
 				{"mod", "tidy"},
@@ -270,10 +380,20 @@ replace github.com/charlesonunze/fw => `+root+"\n")
 				"func (c *client) Statement(ctx context.Context, id string) (lines map[string]Money, total Money, err error) {",
 				"return \"\", *new(time.Time), fmt.Errorf(",
 				"return Page[Account]{}, fmt.Errorf(",
-				"func (c *client) Archive(context.Context, [4]byte) struct{ OK bool } {\n\tpanic(fmt.Errorf(",
+				"func (c *client) Archive(context.Context, [keySize]byte) struct{ OK bool } {\n\tpanic(fmt.Errorf(",
+				"func (*client) Rates(context.Context) ([c]Money, error) {\n\treturn [c]Money{}, fmt.Errorf(",
 			} {
 				if !strings.Contains(string(client), want) {
 					t.Errorf("billing_client.go missing %q:\n%s", want, client)
+				}
+			}
+			service, err := os.ReadFile(filepath.Join(workspace, "internal", "modules", "billing", "billing_service.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, unwanted := range []string{"ledger", "NewService", "defaultLimit"} {
+				if strings.Contains(string(service), unwanted) {
+					t.Errorf("billing_service.go copies %s:\n%s", unwanted, service)
 				}
 			}
 		})
@@ -295,6 +415,11 @@ func TestNewStandInRejectsWhatItCantCopy(t *testing.T) {
 			"would declare client twice",
 		},
 		{
+			"method without a receiver",
+			"package ledger\n\nfunc () Total() int { return 0 }\n",
+			"it has no Service interface",
+		},
+		{
 			"unclear import",
 			"package ledger\n\nimport (\n\t\"example.com/yaml-a\"\n\t\"example.com/yaml-b\"\n)\n\ntype Service interface{ Get() yaml.Node }\n",
 			"ledger.go uses yaml, but fw can't tell which import that is",
@@ -303,10 +428,83 @@ func TestNewStandInRejectsWhatItCantCopy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			writeFixture(t, filepath.Join("internal", "modules", "ledger", "ledger.go"), tt.source)
-			if _, err := newStandIn("ledger", "http"); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if _, err := newStandIn("ledger", "http", allowEveryImport); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("newStandIn() error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestStandInsFitTheNewProject decouples a module whose dependency's contract
+// uses another dependency, and has methods that need more than the new
+// project gets.
+func TestStandInsFitTheNewProject(t *testing.T) {
+	startProject(t, "user", "order")
+	writeFixture(t, filepath.Join("internal", "audit", "audit.go"), "package audit\n\nimport _ \"example.com/app/internal/modules/ledger\"\n")
+	writeFixture(t, filepath.Join("internal", "modules", "basket", "basket.go"), `package basket
+
+import (
+	_ "embed"
+
+	"example.com/app/internal/audit"
+	"example.com/app/internal/modules/user"
+)
+
+type Service interface{ Get(id string) (*Basket, error) }
+
+type Basket struct {
+	Owner *user.User
+	Kind  Kind
+}
+
+func (b *Basket) Audit() { audit.Log(b.Owner.ID) }
+
+func (b *Basket) Summary() string { return b.toRecord().Text }
+
+func (b *Basket) toRecord() audit.Record { return audit.Record{} }
+
+func (b *Basket) OwnerID() string { return b.Owner.ID }
+
+type Kind string
+
+//go:embed kinds.txt
+var kinds string
+
+func (k Kind) Valid() bool { return kinds == string(k) }
+`)
+	writeFixture(t, filepath.Join("internal", "modules", "order", "order_basket.go"), `package order
+
+import (
+	"example.com/app/internal/modules/basket"
+	"example.com/app/internal/modules/user"
+)
+
+func owner(b *basket.Basket) *user.User { return b.Owner }
+`)
+	var summary bytes.Buffer
+	if err := DecoupleModule(&summary, "order", "example.com/app", DecoupleConfig{ModulePath: "example.com/order-service", Output: "output", Port: ":8081", Transport: "http", Router: routerChi}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"  warn   the stand-in for basket has no Basket.Audit: it uses example.com/app/internal/audit: it uses example.com/app/internal/modules/ledger, which has no stand-in\n",
+		"  warn   the stand-in for basket has no Basket.Summary: it uses Basket.toRecord, which can't be copied: it uses example.com/app/internal/audit: ",
+		"  warn   the stand-in for basket has no Kind.Valid: it uses kinds, which has no initial value\n",
+	} {
+		if !strings.Contains(summary.String(), want) {
+			t.Errorf("summary missing %q:\n%s", want, summary.String())
+		}
+	}
+	if warnings := strings.Count(summary.String(), "warn"); warnings != 3 {
+		t.Errorf("summary has %d warnings, want 3:\n%s", warnings, summary.String())
+	}
+	content, err := os.ReadFile(filepath.Join("output", "internal", "modules", "basket", "basket_service.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\"example.com/order-service/internal/modules/user\"", "func (b *Basket) OwnerID() string"} {
+		if !strings.Contains(string(content), want) {
+			t.Errorf("basket_service.go missing %q:\n%s", want, content)
+		}
 	}
 }
 
@@ -338,7 +536,8 @@ var _ ledger.Entry
 
 // TestDecoupledModuleUsesItsStandIns decouples a module that depends on
 // another as modules do, through Imports, Init and the other's types and
-// errors, then builds, vets and tests the result.
+// errors, and on packages of the whole project. Then it builds, vets and tests
+// the result.
 func TestDecoupledModuleUsesItsStandIns(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping decoupled project compilation in short mode")
@@ -367,6 +566,7 @@ func (*Module) RegisterGRPC(*grpc.Server) {}
 `)
 			}
 			useUserInOrder(t)
+			useSharedPackagesInOrder(t)
 
 			var summary bytes.Buffer
 			if err := DecoupleModule(&summary, "order", "example.com/app", DecoupleConfig{ModulePath: "example.com/order-service", Output: "output", Port: ":8081", Transport: tt.transport, Router: routerChi, LocalFW: root}); err != nil {
@@ -455,6 +655,69 @@ func (m *Module) owner(ctx context.Context, id string) (*user.User, error) {
 	return found, err
 }
 `)
+}
+
+// useSharedPackagesInOrder makes the order module use an application service
+// that embeds a file, and gives both modules a type of another package.
+func useSharedPackagesInOrder(t *testing.T) {
+	t.Helper()
+	if err := NewService(io.Discard, "store", "example.com/app"); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		"internal/money/money.go":                        "// Package money has the type of every price.\npackage money\n\n// Cents is an amount of money.\ntype Cents int\n",
+		"internal/services/store/migrations/001_all.sql": "CREATE TABLE orders (id text);\n",
+		"internal/services/store/store_schema.go": `package store
+
+import _ "embed"
+
+// Schema creates the tables.
+//
+//go:embed migrations/001_all.sql
+var Schema string
+`,
+		"internal/modules/user/user_balance.go": `package user
+
+import "example.com/app/internal/money"
+
+// Balance returns what the user has paid in.
+func (u *User) Balance() money.Cents { return 0 }
+`,
+		"internal/modules/order/order_store.go": `package order
+
+import (
+	"example.com/app/internal/modules/user"
+	"example.com/app/internal/money"
+	"example.com/app/internal/services/store"
+)
+
+// canPay reports whether a user can pay an order.
+func canPay(u *user.User, total money.Cents) bool { return u.Balance() >= total }
+
+var orders store.Service = store.New()
+`,
+		"internal/modules/order/order_store_test.go": `package order
+
+import (
+	"strings"
+	"testing"
+
+	"example.com/app/internal/modules/user"
+	"example.com/app/internal/services/store"
+)
+
+func TestSharedPackages(t *testing.T) {
+	if !strings.HasPrefix(store.Schema, "CREATE TABLE") {
+		t.Errorf("Schema = %q", store.Schema)
+	}
+	if orders.Name() != store.Name || !canPay(&user.User{}, 0) {
+		t.Error("the shared packages don't work")
+	}
+}
+`,
+	} {
+		writeFixture(t, filepath.FromSlash(path), content)
+	}
 }
 
 func TestDecoupleReportsWhatTheStandInsLack(t *testing.T) {

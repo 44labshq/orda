@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
+	"syscall"
 
 	"github.com/charlesonunze/fw/cmd/fw/internal/generator"
 
@@ -43,7 +46,19 @@ func newDevCommand() *cobra.Command {
 			if len(args) > 0 {
 				airArgs = append(append(airArgs, "--"), args...)
 			}
-			airCmd := exec.CommandContext(cmd.Context(), airPath, airArgs...)
+			// On Ctrl-C, Air stops the app, which may take a while. fw waits
+			// for that, unless a second Ctrl-C ends it.
+			interrupted, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			context.AfterFunc(interrupted, stop)
+
+			airCmd := exec.CommandContext(interrupted, airPath, airArgs...)
+			// A terminal interrupts Air as well, but a process manager may
+			// signal only fw. Air ignores a second interrupt.
+			airCmd.Cancel = func() error {
+				_ = airCmd.Process.Signal(os.Interrupt)
+				return os.ErrProcessDone // Run then returns what Air exits with
+			}
 			airCmd.Stdin = cmd.InOrStdin()
 			airCmd.Stdout = cmd.OutOrStdout()
 			airCmd.Stderr = cmd.ErrOrStderr()

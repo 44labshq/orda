@@ -50,17 +50,24 @@
 // It stops in the opposite order:
 //
 //  1. fw cancels the context of every Runner, and the transports finish the
-//     requests that they're serving.
+//     requests that they're serving. After half of the shutdown time, they
+//     cancel those that still run.
 //  2. The modules stop, and then the application services. Each one stops before
 //     those that it depends on.
 //  3. The modules close, and then the application services, in the same order.
 //     A service that is a [Finalizer] closes last.
 //
-// If something doesn't stop in time, fw closes nothing, because it may still be
-// in use, and Start returns an error that matches [ErrShutdownIncomplete].
+// If something doesn't stop or close in time, fw leaves everything open that it
+// may still use, and Start returns an error that matches [ErrShutdownIncomplete].
 //
-// fw checks the health of application services and closes them. A module does
-// both for the services that it registers, in its own Health and Close.
+// A transport closes its port at once, but a load balancer goes on sending
+// requests there until it notices. To lose none of them in a deploy, take the
+// application out of the load balancer first, and stop it a few seconds later.
+// In Kubernetes, a preStop hook that sleeps does this.
+//
+// fw calls these hooks on modules and application services, and not on the
+// services that a module registers. What they need, the module does in its own
+// Run, Stop, Health and Close.
 //
 // # Transports
 //

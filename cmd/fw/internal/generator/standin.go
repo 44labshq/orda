@@ -18,6 +18,7 @@ type standIn struct {
 	display string // its name in messages, such as order-item
 	envVar  string // the variable that holds its service's address
 	files   []*projectFile
+	leftOut []string // the methods that its types lost, each with the reason
 }
 
 // clientFile returns the path of the stand-in's client in the new project.
@@ -40,21 +41,23 @@ type standInData struct {
 type stubMethod struct {
 	Name      string
 	Doc       string // the doc comment after the name
-	Receiver  string // c, or empty when a parameter is named c
+	Receiver  string // c, or empty where that name is taken
 	Signature string // its parameters and results
 	Body      string
 }
 
 // newStandIn reads the module in internal/modules/<dir> and renders its
 // stand-in, whose client calls the module's service over transport, http or
-// grpc. The files' paths are relative to the new project. It fails when the
-// module has no Service interface, or one whose methods it can't read.
-func newStandIn(dir, transport string) (standIn, error) {
+// grpc, or over the other one if the module serves only that. The files' paths
+// are relative to the new project, and checkImport reports a package that this
+// project can't have. It fails when the module has no Service interface, or one
+// whose methods it can't read.
+func newStandIn(dir, transport string, checkImport func(importPath string) error) (standIn, error) {
 	m, err := readModule(dir)
 	if err != nil {
 		return standIn{}, err
 	}
-	contract, err := m.contract()
+	contract, leftOut, err := m.contract(checkImport)
 	if err != nil {
 		return standIn{}, err
 	}
@@ -63,6 +66,13 @@ func newStandIn(dir, transport string) (standIn, error) {
 		return standIn{}, err
 	}
 
+	other := ModuleTransportHTTP
+	if transport == ModuleTransportHTTP {
+		other = ModuleTransportGRPC
+	}
+	if m.transportFile(transport) == nil && m.transportFile(other) != nil {
+		transport = other
+	}
 	data := standInData{Package: m.Package, Name: m.constName(), Display: m.Package, Transport: transport}
 	if parsed, err := parseName(data.Name); err == nil {
 		data.Display = parsed.Kebab
@@ -72,10 +82,10 @@ func newStandIn(dir, transport string) (standIn, error) {
 	}
 	imports := importSet{"context": {path: "context"}}
 	suffix, transportName := "URL", "HTTP"
-	if transport == "grpc" {
+	if transport == ModuleTransportGRPC {
 		suffix, transportName = "ADDR", "gRPC"
 		imports["grpc"] = importSpec{path: "google.golang.org/grpc"}
-		imports["credentials"] = importSpec{path: "google.golang.org/grpc/credentials"}
+		imports["insecure"] = importSpec{path: "google.golang.org/grpc/credentials/insecure"}
 	} else {
 		imports["http"] = importSpec{path: "net/http"}
 		imports["time"] = importSpec{path: "time"}
@@ -86,8 +96,11 @@ func newStandIn(dir, transport string) (standIn, error) {
 	}
 	data.EnvVar = envVar(data.Display, suffix)
 	for _, method := range methods {
-		if err := imports.addQualifiers(method.file, method.typ); err != nil {
-			return standIn{}, err
+		_, used, _ := m.uses(method.file, method.typ)
+		for _, name := range used {
+			if err := imports.add(method.file, name); err != nil {
+				return standIn{}, err
+			}
 		}
 		data.Methods = append(data.Methods, m.stub(method, transportName))
 	}
@@ -104,30 +117,30 @@ func newStandIn(dir, transport string) (standIn, error) {
 	if err := checkGenerated(files); err != nil {
 		return standIn{}, err
 	}
-	return standIn{names: m.names, display: data.Display, envVar: data.EnvVar, files: files}, nil
+	return standIn{names: m.names, display: data.Display, envVar: data.EnvVar, files: files, leftOut: leftOut}, nil
 }
 
-// standInsFor reads a stand-in for each of the modules in deps, which the
-// module whose package is pkg imports. It skips, with the reason, each one
-// it can't copy, and each whose package the modules file couldn't import
-// beside the module's and fw.
-func standInsFor(deps []string, pkg, transport string) ([]standIn, []string) {
-	used := map[string]bool{"fw": true, pkg: true}
-	var standIns []standIn
-	var skipped []string
-	for _, dep := range deps {
-		s, err := newStandIn(dep, transport)
+// makeStandIns makes a stand-in for each module that the module imports. It
+// skips each one it can't copy, and each whose package the modules file
+// couldn't import beside the module's and fw. The warnings say why, and what a
+// stand-in lacks.
+func (p *decoupledProject) makeStandIns() {
+	used := map[string]bool{"fw": true, p.module.Package: true}
+	for _, dep := range p.deps {
+		s, err := newStandIn(dep, p.Transport, p.checkImport)
 		if err == nil && used[s.Package] {
 			err = fmt.Errorf("the modules file already imports a package named %s", s.Package)
 		}
 		if err != nil {
-			skipped = append(skipped, fmt.Sprintf("no stand-in for %s: %v", dep, err))
+			p.warnings = append(p.warnings, fmt.Sprintf("no stand-in for %s: %v", dep, err))
 			continue
 		}
 		used[s.Package] = true
-		standIns = append(standIns, s)
+		p.standIns = append(p.standIns, s)
+		for _, method := range s.leftOut {
+			p.warnings = append(p.warnings, fmt.Sprintf("the stand-in for %s has no %s", dep, method))
+		}
 	}
-	return standIns, skipped
 }
 
 // envVar returns the variable that holds the address of the service of the
@@ -151,14 +164,7 @@ func envVar(name, suffix string) string {
 // values and an error that wraps errors.ErrUnsupported, or panics with that
 // error when the method has no error result.
 func (m *moduleSource) stub(method serviceMethod, transportName string) stubMethod {
-	var results []ast.Expr
-	if method.typ.Results != nil {
-		for _, field := range method.typ.Results.List {
-			for range max(len(field.Names), 1) {
-				results = append(results, field.Type)
-			}
-		}
-	}
+	results := fieldTypes(method.typ.Results)
 	failure := fmt.Sprintf("fmt.Errorf(%q, errors.ErrUnsupported)", m.Package+"."+method.name+" over "+transportName+": %w")
 	stub := stubMethod{Name: method.name, Receiver: "c"}
 	if len(results) > 0 && m.isError(results[len(results)-1]) {
@@ -174,9 +180,13 @@ func (m *moduleSource) stub(method serviceMethod, transportName string) stubMeth
 		stub.Doc = "panics until you write it, as it has no error result to return."
 	}
 
-	// Parameters named like what the body uses would hide it, so they lose
-	// their names, and a parameter named c costs the receiver its name.
+	// Parameters and a receiver named like what the body uses would hide it,
+	// so they lose their names. A parameter named c also costs the receiver
+	// its name.
 	used := identifiers(stub.Body)
+	if used[stub.Receiver] {
+		stub.Receiver = ""
+	}
 	rename := func(name string) string {
 		if name == "c" {
 			stub.Receiver = ""
@@ -337,7 +347,7 @@ type Module struct {
 	service Service
 }
 
-// New creates a {{ .Display }} module.
+// New creates the {{ .Display }} module.
 func New() *Module {
 	return &Module{}
 }
@@ -400,10 +410,17 @@ type client struct {
 }
 
 // NewClient creates a Service that calls the {{ .Display }} service at addr, such
-// as localhost:9090, over TLS with the system's root certificates. It
-// connects on the first call.
+// as localhost:9090. It connects on the first call. Each call times out after
+// 10 seconds.
 func NewClient(addr string) (Service, error) {
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(nil, "")))
+	conn, err := grpc.NewClient(
+		addr,
+		// Calls aren't encrypted, because fw dec writes the server without TLS as
+		// well. Before they leave your own network, give the server a certificate
+		// with grpc.Creds, and use credentials.NewClientTLSFromCert(nil, "") here.
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultServiceConfig(` + "`" + `{"methodConfig": [{"name": [{}], "timeout": "10s"}]}` + "`" + `),
+	)
 	if err != nil {
 		return nil, err
 	}

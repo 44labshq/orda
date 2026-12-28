@@ -5,7 +5,9 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -84,6 +86,18 @@ func pascalWords(words []string) string {
 	return result.String()
 }
 
+// PBName returns Pascal as protoc-gen-go writes it in the names it generates,
+// where a letter after a digit is a capital: K8sCluster becomes K8SCluster.
+func (n names) PBName() string {
+	name := []byte(n.Pascal)
+	for i := 1; i < len(name); i++ {
+		if name[i-1] >= '0' && name[i-1] <= '9' && name[i] >= 'a' && name[i] <= 'z' {
+			name[i] -= 'a' - 'A'
+		}
+	}
+	return string(name)
+}
+
 // moduleDir returns the path of a module's directory, dir, in its project.
 func moduleDir(dir string) string {
 	return filepath.Join("internal", "modules", dir)
@@ -95,10 +109,29 @@ func modulePrefix(n names) string {
 	return filepath.Join(moduleDir(n.Dir), n.Package)
 }
 
+// modulesDir is the directory of a project's modules in their import paths.
+const modulesDir = "internal/modules/"
+
 // moduleImportPath returns the import path of the module in the directory
 // dir of the project at modPath.
 func moduleImportPath(modPath, dir string) string {
-	return modPath + "/internal/modules/" + dir
+	return modPath + "/" + modulesDir + dir
+}
+
+// isModule reports whether dir, a directory in a project, is a module's. A
+// directory below one isn't.
+func isModule(dir string) bool {
+	return path.Dir(dir)+"/" == modulesDir
+}
+
+// packageDir returns the directory of the package at importPath in the project
+// at modPath, which is empty for the project's root. It isn't ok if the
+// package isn't in that project.
+func packageDir(importPath, modPath string) (dir string, ok bool) {
+	if importPath == modPath {
+		return "", true
+	}
+	return strings.CutPrefix(importPath, modPath+"/")
 }
 
 // underPath reports whether path is root, or something below it.
@@ -108,7 +141,7 @@ func underPath(path, root string) bool {
 
 // moduleNames returns the names of the module in internal/modules/<dir>,
 // whose package is pkg. The rest come from entity, the type its Service
-// creates, which is what generated files use. A module without one gets a
+// manages, which is what generated files use. A module without one gets a
 // type named after its package.
 func moduleNames(dir, pkg, entity string) names {
 	var words []string
@@ -128,22 +161,20 @@ func moduleNames(dir, pkg, entity string) names {
 	}
 }
 
-// createdType returns the type that the module's Service creates, which its
-// Create method takes after the context, or "" when there's none.
-func (m *moduleSource) createdType() string {
-	service, ok := m.interfaceNamed("Service")
-	if !ok {
-		return ""
+// entityType returns the type that the module's Service manages: what GetByID
+// returns, or without that method, what Create returns or takes. It's "" when
+// there's none.
+func (m *moduleSource) entityType() string {
+	var candidates []ast.Expr
+	if get, ok := m.serviceMethod("GetByID"); ok {
+		candidates = fieldTypes(get.typ.Results)
 	}
-	for _, method := range service.Methods.List {
-		create, ok := method.Type.(*ast.FuncType)
-		if !ok || len(method.Names) != 1 || method.Names[0].Name != "Create" {
-			continue
-		}
-		for _, parameter := range create.Params.List {
-			if name := typeName(parameter.Type); name != "" && types.Universe.Lookup(name) == nil {
-				return name
-			}
+	if create, ok := m.serviceMethod("Create"); ok {
+		candidates = slices.Concat(candidates, fieldTypes(create.typ.Results), fieldTypes(create.typ.Params))
+	}
+	for _, typ := range candidates {
+		if name := typeName(typ); name != "" && types.Universe.Lookup(name) == nil {
+			return name
 		}
 	}
 	return ""

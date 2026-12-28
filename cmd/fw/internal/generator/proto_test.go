@@ -39,9 +39,9 @@ func TestNewProtoRequiresModule(t *testing.T) {
 	}
 }
 
-// The project has no go.mod to read the plugins' versions from, so each
-// command fails once it has written the proto file.
-func TestFailedGRPCGenerationLeavesNothingBehind(t *testing.T) {
+// useFailingProtoc makes a protoc that fails the only program in PATH.
+func useFailingProtoc(t *testing.T) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake protoc is a shell script")
 	}
@@ -50,6 +50,12 @@ func TestFailedGRPCGenerationLeavesNothingBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
+}
+
+// The project has no go.mod to read the plugins' versions from, so each
+// command fails once it has written the proto file.
+func TestFailedGRPCGenerationLeavesNothingBehind(t *testing.T) {
+	useFailingProtoc(t)
 	t.Chdir(t.TempDir())
 	addModule(t, "user", ModuleConfig{Router: routerChi})
 	before := snapshotFiles(t)
@@ -80,6 +86,30 @@ func TestNewProtoRefusesASymlinkedProtoDirectory(t *testing.T) {
 	}
 	if err := NewProto(io.Discard, "user", "example.com/app"); err == nil || !strings.Contains(err.Error(), "contains a symlink") {
 		t.Fatalf("NewProto() error = %v, want a symlink error", err)
+	}
+}
+
+// TestNoGeneratedCodeBelowVendor checks a module that fw v0.5 made. It works
+// without gRPC, but no Go file could import internal/modules/vendor/pb.
+func TestNoGeneratedCodeBelowVendor(t *testing.T) {
+	startProject(t, "user")
+	if err := os.Rename(filepath.Join("internal", "modules", "user"), filepath.Join("internal", "modules", "vendor")); err != nil {
+		t.Fatal(err)
+	}
+	useFailingProtoc(t)
+	before := snapshotFiles(t)
+
+	for name, err := range map[string]error{
+		"NewProto":     NewProto(io.Discard, "vendor", "example.com/app"),
+		"AddTransport": AddTransport(io.Discard, "vendor", "example.com/app", ModuleConfig{Transport: ModuleTransportGRPC}),
+	} {
+		want := `module "user" can't have generated code in ` + filepath.Join("internal", "modules", "vendor", "pb") + ": Go has rules of its own for a directory named vendor"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s() error = %v, want %q", name, err, want)
+		}
+	}
+	if after := snapshotFiles(t); !maps.Equal(before, after) {
+		t.Errorf("files changed: %v, want %v", after, before)
 	}
 }
 

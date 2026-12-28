@@ -26,21 +26,24 @@ type DecoupleConfig struct {
 	LocalFW    string // a local fw checkout to build against, if any
 }
 
-// Check reports a port or a transport that DecoupleModule would refuse, so
-// that the CLI can say so before it asks for the module path.
-func (cfg DecoupleConfig) Check() error {
-	if cfg.Transport != ModuleTransportHTTP && cfg.Transport != ModuleTransportGRPC {
-		return fmt.Errorf("unsupported transport %q: use http or grpc", cfg.Transport)
-	}
-	return validatePort(cfg.Port)
+// Check reports what DecoupleModule would refuse, apart from the module path,
+// so that the CLI can say so before it asks for one.
+func (cfg DecoupleConfig) Check(name string) error {
+	return (&decoupledProject{DecoupleConfig: cfg}).resolve(name)
 }
 
 // DecoupleModule generates a standalone project for the module name of the
 // project at modPath. It works out every Go file before it writes any, and
 // prints to w what it did and what's left to do.
 func DecoupleModule(w io.Writer, name, modPath string, cfg DecoupleConfig) error {
-	p := &decoupledProject{DecoupleConfig: cfg, source: modPath}
+	p := &decoupledProject{DecoupleConfig: cfg, source: modPath, packages: map[string]*sharedPackage{}}
 	if err := p.resolve(name); err != nil {
+		return err
+	}
+	if p.ModulePath == "" {
+		return errors.New("the new service's module path is required: pass --module")
+	}
+	if err := validateModulePath(p.ModulePath); err != nil {
 		return err
 	}
 	if err := p.plan(); err != nil {
@@ -57,28 +60,28 @@ func DecoupleModule(w io.Writer, name, modPath string, cfg DecoupleConfig) error
 // paths are relative to Output.
 type decoupledProject struct {
 	DecoupleConfig
-	source    string // the module path of the project that has the module
-	module    names
-	goVersion string
+	source   string // the module path of the project that has the module
+	module   names
+	deps     []string                  // the directories of the modules it imports
+	packages map[string]*sharedPackage // by directory, those that fw has read
 
-	copied    []*projectFile // the module's Go files, with their imports moved
-	assets    []string       // the paths of its other files
-	protos    []*projectFile // its proto files, with their go_package moved
-	standIns  []standIn      // for the modules it imports
-	skipped   []string       // why the others of those have none
+	copied    []*projectFile // the Go files of the module and the shared packages
+	assets    []string       // the paths of their other files
+	shared    []string       // the directories of the shared packages that come along
+	protos    []*projectFile // the proto files of what's copied, and those that they import
+	standIns  []standIn      // for the modules in deps
+	warnings  []string       // about what stays in the source project
 	generated []*projectFile // cmd/main.go and the modules file
+	goMod     *projectFile
 }
 
 // resolve finds the module that name refers to, and fills in the router and
 // the output directory. It refuses what fw can't decouple.
 func (p *decoupledProject) resolve(name string) (err error) {
-	if err := p.Check(); err != nil {
-		return err
+	if p.Transport != ModuleTransportHTTP && p.Transport != ModuleTransportGRPC {
+		return fmt.Errorf("unsupported transport %q: use http or grpc", p.Transport)
 	}
-	if p.ModulePath == "" {
-		return errors.New("the new service's module path is required: pass --module")
-	}
-	if err := validateModulePath(p.ModulePath); err != nil {
+	if err := validatePort(p.Port); err != nil {
 		return err
 	}
 	if p.Transport == ModuleTransportGRPC {
@@ -107,30 +110,43 @@ func (p *decoupledProject) resolve(name string) (err error) {
 }
 
 // plan works out the project's Go files and proto files in memory. The module
-// keeps its directory, and each module that it imports becomes a stand-in,
-// which keeps that module's contract and calls its service remotely.
+// and the shared packages that it uses keep their directories. Each module
+// that it imports becomes a stand-in, which keeps that module's contract and
+// calls its service remotely.
 func (p *decoupledProject) plan() error {
-	files, assets, err := readTree(moduleDir(p.module.Dir))
+	files, assets, err := readTree(moduleDir(p.module.Dir), true)
 	if err != nil {
 		return err
 	}
-	deps, err := detectDeps(files, p.source, p.module.Dir)
-	if err != nil {
+	p.copied, p.assets = files, assets
+	if p.deps, err = detectDeps(files, p.source, p.module.Dir); err != nil {
 		return err
 	}
-	p.assets = assets
-	p.standIns, p.skipped = standInsFor(deps, p.module.Package, p.Transport)
-	for _, file := range files {
-		moved, err := p.moveImports(file)
-		if err != nil {
+	p.makeStandIns()
+	p.copyShared(files)
+	for _, s := range p.standIns {
+		p.copyShared(s.files)
+	}
+	for _, s := range p.standIns {
+		for i, file := range s.files {
+			if s.files[i], err = p.moveImports(file); err != nil {
+				return err
+			}
+		}
+	}
+	for i, file := range p.copied {
+		if p.copied[i], err = p.moveImports(file); err != nil {
 			return err
 		}
-		p.copied = append(p.copied, moved)
 	}
-	if p.protos, err = moduleProtos(p.module.Dir, p.source, p.ModulePath); err != nil {
+	if p.protos, err = p.copyProtos(); err != nil {
 		return fmt.Errorf("find the module's proto files: %w", err)
 	}
-	if p.goVersion, err = readGoVersion("go.mod"); err != nil {
+	// A package in proto/ has its proto files beside its Go code.
+	p.assets = slices.DeleteFunc(p.assets, func(path string) bool {
+		return slices.ContainsFunc(p.protos, func(proto *projectFile) bool { return proto.path == path })
+	})
+	if p.goMod, err = decoupledGoMod(p.Output, p.ModulePath); err != nil {
 		return err
 	}
 
@@ -141,6 +157,7 @@ func (p *decoupledProject) plan() error {
 		Router:     p.Router,
 		Transport:  p.Transport,
 		Port:       p.Port,
+		Decoupled:  true,
 	})
 	if err != nil {
 		return err
@@ -179,14 +196,17 @@ func (p *decoupledProject) write(w io.Writer) (err error) {
 	}
 	dir := moduleDir(p.module.Dir)
 	fmt.Fprintf(w, "  copy   %s → %s\n", dir, filepath.Join(p.Output, dir))
+	for _, dir := range p.shared {
+		fmt.Fprintf(w, "  copy   %s\n", filepath.FromSlash(dir))
+	}
 	for _, proto := range p.protos {
 		if err := proto.write(p.Output); err != nil {
 			return err
 		}
 		fmt.Fprintf(w, "  copy   %s\n", proto.path)
 	}
-	for _, reason := range p.skipped {
-		fmt.Fprintf(w, "  warn   %s\n", reason)
+	for _, warning := range p.warnings {
+		fmt.Fprintf(w, "  warn   %s\n", warning)
 	}
 	for _, s := range p.standIns {
 		if err := createFiles(w, p.Output, s.files...); err != nil {
@@ -204,7 +224,12 @@ func (p *decoupledProject) write(w io.Writer) (err error) {
 			return err
 		}
 	}
-	if err := createFiles(w, p.Output, newGoMod(p.ModulePath, p.goVersion)); err != nil {
+	if err := createFiles(w, p.Output, p.goMod); err != nil {
+		return err
+	}
+	if err := copyFile("go.sum", p.Output); err == nil {
+		fmt.Fprintf(w, "  copy   go.sum\n")
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	if err := requireFW(w, p.Output, p.Router, p.LocalFW); err != nil {
@@ -228,15 +253,22 @@ func (p *decoupledProject) report(w io.Writer) {
 	if len(missing) > 0 {
 		fmt.Fprintln(w, "  warn   copied Go files use what the stand-ins don't declare:")
 		p.printLines(w, missing)
-		fmt.Fprintln(w, "         A stand-in copies only Service, the types it mentions and the exported errors.")
+		fmt.Fprintln(w, "         A stand-in copies only Service and the exported errors, with what they use.")
 		fmt.Fprintln(w)
 	}
 
-	var steps []string
+	// Nobody notices a missing login check, so that comes first.
+	steps := []string{"Copy what this project's cmd/main.go sets up, such as authentication middleware, TLS and limits: the new service starts without it."}
 	for _, s := range p.standIns {
 		steps = append(steps, fmt.Sprintf(
 			"Write the calls to the %s service in %s, and set %s to its address.",
 			s.display, filepath.Join(p.Output, s.clientFile()), s.envVar,
+		))
+	}
+	if lines := p.setupLines(); len(lines) > 0 {
+		steps = append(steps, fmt.Sprintf(
+			"Set up the copied packages in %s, as this project does in these lines:\n       %s",
+			filepath.Join(p.Output, "cmd", "main.go"), strings.Join(lines, "\n       "),
 		))
 	}
 	if len(imports) > 0 {
@@ -245,7 +277,11 @@ func (p *decoupledProject) report(w io.Writer) {
 	if len(missing) > 0 {
 		steps = append(steps, "Add what the lines listed above use to the stand-ins, or change those lines.")
 	}
-	steps = append(steps, fmt.Sprintf("cd %s && go mod tidy && go build ./...", p.Output))
+	build := fmt.Sprintf("cd %s && go mod tidy && go build ./...", p.Output)
+	if inWorkspace() {
+		build = fmt.Sprintf("go work use %s && %s", p.Output, build)
+	}
+	steps = append(steps, build)
 	fmt.Fprintf(w, "Next steps:\n\n")
 	for i, step := range steps {
 		fmt.Fprintf(w, "  %d. %s\n", i+1, step)
@@ -280,11 +316,9 @@ func (p *decoupledProject) sourceImports() []brokenLine {
 	for _, file := range files {
 		for _, spec := range file.syntax.Imports {
 			path := importedPath(spec)
-			if !underPath(path, p.source) {
-				continue
-			}
 			// The project's own module path can be inside the source's.
-			if _, ok := p.packageDir(path, p.ModulePath); !ok {
+			dir, ok := packageDir(path, p.ModulePath)
+			if underPath(path, p.source) && !(ok && p.has(dir)) {
 				found = append(found, brokenLine{file: file.path, line: file.line(spec.Pos()), name: path})
 			}
 		}
@@ -310,16 +344,7 @@ func (p *decoupledProject) missingUses() []brokenLine {
 				}
 			}
 		}
-		ast.Inspect(file.syntax, func(node ast.Node) bool {
-			selector, ok := node.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			// A variable named like a package has an object.
-			qualifier, ok := selector.X.(*ast.Ident)
-			if !ok || qualifier.Obj != nil {
-				return true
-			}
+		for qualifier, selector := range file.qualified() {
 			if s, ok := imported[qualifier.Name]; ok && !declares(s.files, selector.Sel.Name) {
 				found = append(found, brokenLine{
 					file: file.path,
@@ -327,19 +352,21 @@ func (p *decoupledProject) missingUses() []brokenLine {
 					name: qualifier.Name + "." + selector.Sel.Name,
 				})
 			}
-			return true
-		})
+		}
 	}
 	return found
 }
 
-// packageDir returns the directory in internal/modules of the package that
-// importPath names in the project at modPath, if the new project has it too:
-// one of the module's own packages, or a stand-in.
-func (p *decoupledProject) packageDir(importPath, modPath string) (string, bool) {
-	dir, ok := strings.CutPrefix(importPath, moduleImportPath(modPath, ""))
-	return dir, ok && (underPath(dir, p.module.Dir) ||
-		slices.ContainsFunc(p.standIns, func(s standIn) bool { return s.Dir == dir }))
+// has reports whether the new project has the source project's package in dir:
+// a copy of it, or a stand-in.
+func (p *decoupledProject) has(dir string) bool {
+	return p.copies(dir) || slices.ContainsFunc(p.standIns, func(s standIn) bool { return dir == modulesDir+s.Dir })
+}
+
+// copies reports whether the new project gets a copy of the source project's
+// package in dir: one of the module's own packages, or a shared one.
+func (p *decoupledProject) copies(dir string) bool {
+	return underPath(dir, modulesDir+p.module.Dir) || slices.Contains(p.shared, dir)
 }
 
 // moveImports returns file with each import of a package that the new project
@@ -347,8 +374,8 @@ func (p *decoupledProject) packageDir(importPath, modPath string) (string, bool)
 func (p *decoupledProject) moveImports(file *projectFile) (*projectFile, error) {
 	changed := false
 	for _, spec := range file.syntax.Imports {
-		if dir, ok := p.packageDir(importedPath(spec), p.source); ok {
-			spec.Path.Value = strconv.Quote(moduleImportPath(p.ModulePath, dir))
+		if dir, ok := packageDir(importedPath(spec), p.source); ok && p.has(dir) {
+			spec.Path.Value = strconv.Quote(p.ModulePath + "/" + dir)
 			changed = true
 		}
 	}
@@ -416,23 +443,13 @@ func takesTransport(file *projectFile, method *ast.FuncType, transport, router s
 	case router == routerGin:
 		path, name = "github.com/gin-gonic/gin", "IRouter"
 	}
-	selector, ok := parameter.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != name {
-		return false
-	}
-	qualifier, ok := selector.X.(*ast.Ident)
-	if !ok {
-		return false
-	}
-	imported, err := file.importFor(qualifier.Name)
-	return err == nil && imported.path == path
+	return file.refersTo(parameter, path, name)
 }
 
 // detectDeps returns the modules whose package one of files imports, such as
 // user for <modPath>/internal/modules/user. The files are those of the module
 // in internal/modules/<own>. An import of only a module's subpackages, such
-// as user/pb, doesn't make it one: that import stays an import of the source
-// project.
+// as user/pb, doesn't make it one: those are shared packages.
 func detectDeps(files []*projectFile, modPath, own string) ([]string, error) {
 	var deps []string
 	for _, file := range files {
@@ -454,11 +471,12 @@ func detectDeps(files []*projectFile, modPath, own string) ([]string, error) {
 	return slices.Compact(deps), nil
 }
 
-// moduleProtos returns the proto files under proto/ whose go_package is in
-// the module at internal/modules/<dir>, or in one of its packages, with that
-// moved to the new module path, so that fw gen proto can regenerate the
-// module's code in the new project. A project without proto/ has none.
-func moduleProtos(dir, modPath, newModPath string) ([]*projectFile, error) {
+// copyProtos returns the proto files under proto/ that fw gen proto needs to
+// regenerate code in the new project. They are the ones whose go_package is a
+// package that the project gets a copy of, with that moved to the new module
+// path, and those that they import, as they are. A project without proto/ has
+// none.
+func (p *decoupledProject) copyProtos() ([]*projectFile, error) {
 	protos, err := readProtos()
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -466,17 +484,25 @@ func moduleProtos(dir, modPath, newModPath string) ([]*projectFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	oldRoot, newRoot := moduleImportPath(modPath, dir), moduleImportPath(newModPath, dir)
-	var moved []*projectFile
+	var copied []*projectFile
+	byImport := map[string]*projectFile{} // by the path that others import
 	for _, proto := range protos {
-		importPath := goPackagePath(proto.content)
-		if !underPath(importPath, oldRoot) {
+		byImport[strings.TrimPrefix(filepath.ToSlash(proto.path), "proto/")] = proto
+		dir, ok := packageDir(goPackagePath(proto.content), p.source)
+		if !ok || !p.copies(dir) {
 			continue
 		}
 		at := goPackagePattern.FindSubmatchIndex(proto.content)
-		newPath := newRoot + strings.TrimPrefix(importPath, oldRoot)
-		proto.content = slices.Concat(proto.content[:at[2]], []byte(newPath), proto.content[at[3]:])
-		moved = append(moved, proto)
+		proto.content = slices.Concat(proto.content[:at[2]], []byte(p.ModulePath+"/"+dir), proto.content[at[3]:])
+		copied = append(copied, proto)
 	}
-	return moved, nil
+	for i := 0; i < len(copied); i++ {
+		for _, match := range protoImportPattern.FindAllSubmatch(copied[i].content, -1) {
+			imported, ok := byImport[string(match[1])]
+			if ok && !slices.Contains(copied, imported) {
+				copied = append(copied, imported)
+			}
+		}
+	}
+	return copied, nil
 }

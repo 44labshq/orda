@@ -1,7 +1,10 @@
 package fwhttp
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -166,6 +169,37 @@ func TestPreparePreservesCustomServerSettings(t *testing.T) {
 	if server.ReadHeaderTimeout != time.Second || server.IdleTimeout != time.Minute ||
 		server.ReadTimeout != 0 || server.ErrorLog != nil {
 		t.Fatalf("custom server settings changed: %+v", server)
+	}
+}
+
+func TestServerWithACertificateServesHTTPS(t *testing.T) {
+	example := httptest.NewTLSServer(nil) // has a certificate, and a client that trusts it
+	t.Cleanup(example.Close)
+	certificate := func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &example.TLS.Certificates[0], nil }
+	for _, tt := range []struct {
+		name   string
+		config *tls.Config
+		scheme string
+	}{
+		{"certificate", &tls.Config{Certificates: example.TLS.Certificates}, "https"},
+		{"certificate function", &tls.Config{GetCertificate: certificate}, "https"},
+		{"no certificate", &tls.Config{NextProtos: []string{"h2"}}, "http"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			router := newTestRouter()
+			router.Get("/", func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, r.TLS != nil) })
+			transport := New(router, Config{Addr: "127.0.0.1:0", Server: &http.Server{TLSConfig: tt.config}})
+			serve(t, transport, testDeps())
+
+			response, err := example.Client().Get(tt.scheme + "://" + transport.Addr().String())
+			if err != nil {
+				t.Fatalf("%s request error = %v", tt.scheme, err)
+			}
+			defer response.Body.Close()
+			if body, _ := io.ReadAll(response.Body); string(body) != fmt.Sprint(tt.scheme == "https") {
+				t.Fatalf("the handler saw a TLS request = %s", body)
+			}
+		})
 	}
 }
 
@@ -371,14 +405,86 @@ func TestPrepareRejectsInvalidMiddlewareBeforeRegisteringRoutes(t *testing.T) {
 	}
 }
 
-func TestStopForcesActiveRequestsClosedAfterDeadline(t *testing.T) {
-	requestStarted := make(chan struct{})
-	requestStopped := make(chan struct{})
+// A request that never ends by itself, such as a stream, doesn't fail the
+// shutdown: its context ends halfway.
+func TestStopCancelsRequestsHalfwayToItsDeadline(t *testing.T) {
+	type key struct{}
+	for _, server := range []*http.Server{
+		nil,
+		{BaseContext: func(net.Listener) context.Context { return context.WithValue(context.Background(), key{}, "own") }},
+	} {
+		t.Run(fmt.Sprintf("custom server %t", server != nil), func(t *testing.T) {
+			started := make(chan struct{})
+			ended := make(chan context.Context, 1)
+			router := newTestRouter()
+			router.Get("/stream", func(_ http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-r.Context().Done()
+				ended <- r.Context()
+			})
+			transport := New(router, Config{Addr: "127.0.0.1:0", Server: server})
+			baseURL := serve(t, transport, testDeps())
+			go func() {
+				if response, err := http.Get(baseURL + "/stream"); err == nil {
+					_ = response.Body.Close()
+				}
+			}()
+			waitForSignal(t, started, "HTTP request")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			begin := time.Now()
+			if err := transport.Stop(ctx); err != nil {
+				t.Fatalf("Stop() error = %v, want a clean stop", err)
+			}
+			if took := time.Since(begin); took < time.Second {
+				t.Errorf("Stop() cancelled the request after %s, want at least half of its 2 s", took)
+			}
+			request := <-ended
+			if cause := context.Cause(request); !errors.Is(cause, errStopping) {
+				t.Errorf("the request's context ended with %v, want %v", cause, errStopping)
+			}
+			if server != nil && request.Value(key{}) != "own" {
+				t.Error("the server's own BaseContext is lost")
+			}
+		})
+	}
+}
+
+// Stop can't wait for a handler that took over its connection, so it tells the
+// handler to end.
+func TestStopCancelsHandlersThatTookTheirConnection(t *testing.T) {
+	taken, told := make(chan struct{}), make(chan struct{})
 	router := newTestRouter()
-	router.Get("/block", func(_ http.ResponseWriter, request *http.Request) {
+	router.Get("/ws", func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("Hijack() error = %v", err)
+			return
+		}
+		defer conn.Close()
+		close(taken)
+		<-r.Context().Done()
+		close(told)
+	})
+	transport := New(router, Config{Addr: "127.0.0.1:0"})
+	baseURL := serve(t, transport, testDeps())
+	go func() { _, _ = http.Get(baseURL + "/ws") }()
+	waitForSignal(t, taken, "the handler to take its connection")
+
+	if err := transport.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+	waitForSignal(t, told, "the handler's context to end")
+}
+
+func TestStopForcesActiveRequestsClosedAfterDeadline(t *testing.T) {
+	requestStarted, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	router := newTestRouter()
+	router.Get("/block", func(http.ResponseWriter, *http.Request) {
 		close(requestStarted)
-		<-request.Context().Done()
-		close(requestStopped)
+		<-release // it ignores its context
 	})
 	transport := New(router, Config{Addr: "127.0.0.1:0"})
 	if err := transport.Prepare(context.Background(), testDeps()); err != nil {
@@ -403,7 +509,6 @@ func TestStopForcesActiveRequestsClosedAfterDeadline(t *testing.T) {
 	if err := transport.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Stop() error = %v, want deadline exceeded", err)
 	}
-	waitForSignal(t, requestStopped, "forced request cancellation")
 	if err := <-runDone; err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -553,6 +658,41 @@ func TestHandlerPanicReturns500AndServerKeepsServing(t *testing.T) {
 	}
 }
 
+// Access logs and metrics in Config.Middleware count a panic as the 500 that the
+// client gets. Middleware that panics itself is recovered too.
+func TestPanicsAreRecoveredOnBothSidesOfMiddleware(t *testing.T) {
+	var seen int
+	accessLog := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/middleware" {
+				panic("boom")
+			}
+			recorder := httptest.NewRecorder()
+			next.ServeHTTP(recorder, r)
+			seen = recorder.Code
+			w.WriteHeader(recorder.Code)
+		})
+	}
+	router := newTestRouter()
+	router.Get("/handler", func(http.ResponseWriter, *http.Request) { panic("boom") })
+	logger := &recordingLogger{}
+	deps := testDeps()
+	deps.Logger = slog.New(logger)
+	handler := prepareHandler(t, New(router, Config{Addr: "127.0.0.1:0", Middleware: []Middleware{accessLog}}), deps)
+
+	for _, path := range []string{"/handler", "/middleware"} {
+		if response := serveRequest(handler, http.MethodGet, path); response.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s status = %d, want 500", path, response.Code)
+		}
+	}
+	if seen != http.StatusInternalServerError {
+		t.Errorf("the middleware saw status %d for the handler's panic, want 500", seen)
+	}
+	if entries := logger.find("recovered panic"); len(entries) != 2 {
+		t.Errorf("recovered panic logs = %+v, want one for each panic", entries)
+	}
+}
+
 func TestErrAbortHandlerStillAbortsTheResponse(t *testing.T) {
 	router := newTestRouter()
 	router.Get("/abort", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
@@ -620,6 +760,42 @@ func TestRequestBodyLimit(t *testing.T) {
 				t.Fatalf("read error = %v, want MaxBytesError: %t", readErr, tt.wantReadErr)
 			}
 		})
+	}
+}
+
+// A client that closes its connection after one request, as nginx does towards
+// its upstreams by default, used to lose the answer while it was still sending.
+func TestClientGetsTheAnswerToABodyThatIsTooLarge(t *testing.T) {
+	router := newTestRouter()
+	baseURL := serve(t, New(router, Config{Addr: "127.0.0.1:0", MaxBodyBytes: 16}), testDeps())
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	body := bytes.Repeat([]byte("x"), 8<<20)
+	for range 20 {
+		response, err := client.Post(baseURL+"/upload", "text/plain", bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST error = %v, want a 413 response", err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Fatalf("POST status = %d, want 413", response.StatusCode)
+		}
+	}
+}
+
+// A client that sends Expect: 100-continue waits for the server before it
+// sends the body, so a body that's too large is never sent.
+func TestBodyThatIsTooLargeIsNotAskedFor(t *testing.T) {
+	baseURL := serve(t, New(newTestRouter(), Config{Addr: "127.0.0.1:0", MaxBodyBytes: 16}), testDeps())
+	conn, err := net.Dial("tcp", strings.TrimPrefix(baseURL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = fmt.Fprint(conn, "POST /upload HTTP/1.1\r\nHost: fw\r\nContent-Length: 17\r\nExpect: 100-continue\r\n\r\n")
+	status, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.Contains(status, "413") {
+		t.Fatalf("answer = %q, %v; want 413 instead of 100 Continue", status, err)
 	}
 }
 

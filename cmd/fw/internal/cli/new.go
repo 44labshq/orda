@@ -22,13 +22,17 @@ func newProjectCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projectName := args[0]
 			if modulePath == "" {
-				var err error
+				err := generator.CheckNewProject(projectName, router, localFW)
+				if err != nil {
+					return err
+				}
 				modulePath, err = promptModulePath(cmd, fmt.Sprintf("Go module path (e.g. github.com/you/%s): ", projectName))
 				if err != nil {
 					return err
 				}
 			}
 
+			finishOnInterrupt()
 			return generator.NewProject(cmd.OutOrStdout(), projectName, modulePath, router, localFW)
 		},
 	}

@@ -4,7 +4,9 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -40,6 +42,9 @@ func TestNewModuleRejectsNamesThatBreakGeneratedCode(t *testing.T) {
 		{"created", `created_service_test.go would declare created, which hides its import of "example.com/app/internal/modules/created"`},
 		{"testing", "testing_service_test.go would import testing and example.com/app/internal/modules/testing under one name, testing"},
 		{"errors", "errors_service_test.go would import errors and example.com/app/internal/modules/errors under one name, errors"},
+		{"vendor", "Go has rules of its own for a directory named vendor"},
+		{"internal", "Go has rules of its own for a directory named internal"},
+		{"test-data", "Go has rules of its own for a directory named testdata"},
 		{"modules", "it would create internal/modules/modules"},
 		{"services", "it would create internal/modules/services"},
 	}
@@ -71,6 +76,7 @@ func TestNewServiceRejectsNamesThatBreakGeneratedCode(t *testing.T) {
 		{"t", `t_service_test.go would declare t, which hides its import of "example.com/app/internal/services/t"`},
 		{"service", `service_service_test.go would declare service, which hides its import of "example.com/app/internal/services/service"`},
 		{"testing", "testing_service_test.go would import testing and example.com/app/internal/services/testing under one name, testing"},
+		{"internal", "Go has rules of its own for a directory named internal"},
 		{"services", "it would create internal/services/services"},
 	}
 	for _, tt := range tests {
@@ -85,32 +91,30 @@ func TestNewServiceRejectsNamesThatBreakGeneratedCode(t *testing.T) {
 	}
 }
 
-// In a project without a modules file, cmd/main.go imports modules and
-// services, so they can't share a package name.
-func TestModuleAndServiceCannotShareAPackageWithoutAModulesFile(t *testing.T) {
-	t.Run("service after module", func(t *testing.T) {
-		startProject(t, "order-item")
-		err := NewService(io.Discard, "order_item", "example.com/app")
-		if err == nil || !strings.Contains(err.Error(), "module internal/modules/orderitem already exists") {
-			t.Fatalf("NewService() error = %v, want an existing module error", err)
-		}
-		if _, err := os.Lstat("internal/services"); !os.IsNotExist(err) {
-			t.Fatalf("service directory created; stat error = %v", err)
-		}
-	})
-	t.Run("module after service", func(t *testing.T) {
-		t.Chdir(t.TempDir())
-		if err := NewService(io.Discard, "order-item", "example.com/app"); err != nil {
-			t.Fatal(err)
-		}
-		err := NewModule(io.Discard, "order-item", "example.com/app", ModuleConfig{Router: routerChi})
-		if err == nil || !strings.Contains(err.Error(), "service internal/services/orderitem already exists") {
-			t.Fatalf("NewModule() error = %v, want an existing service error", err)
-		}
-		if _, err := os.Lstat("internal/modules"); !os.IsNotExist(err) {
-			t.Fatalf("module directory created; stat error = %v", err)
-		}
-	})
+func TestNamesAreUniqueInAProject(t *testing.T) {
+	for _, tt := range []struct{ name, taken, want string }{
+		{"module", "internal/modules/orderitem", "module internal/modules/orderitem already exists"},
+		{"service", "internal/services/orderitem", "service internal/services/orderitem already exists"},
+		{"module from fw v0.5", "internal/modules/order_item", "module internal/modules/order_item already exists"},
+		{"service from fw v0.5", "internal/services/order_item", "service internal/services/order_item already exists"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			writeFixture(t, modulesFile, modulesFileContent)
+			writeFixture(t, filepath.Join(filepath.FromSlash(tt.taken), "code.go"), "package order\n")
+			before := snapshotFiles(t)
+			want := filepath.FromSlash(tt.want)
+			if err := NewModule(io.Discard, "order-item", "example.com/app", ModuleConfig{Router: routerChi}); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("NewModule() error = %v, want %q", err, want)
+			}
+			if err := NewService(io.Discard, "order-item", "example.com/app"); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("NewService() error = %v, want %q", err, want)
+			}
+			if after := snapshotFiles(t); !maps.Equal(before, after) {
+				t.Errorf("files changed: before %v, after %v", before, after)
+			}
+		})
+	}
 }
 
 func TestMainNamesComeFromBothMainTemplates(t *testing.T) {

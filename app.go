@@ -42,7 +42,10 @@ type App struct {
 type Config struct {
 	Logger     *slog.Logger
 	Transports []Transport
-	// ShutdownTimeout bounds cooperative shutdown. Zero defaults to 30 seconds.
+	// ShutdownTimeout bounds shutdown. Zero defaults to 30 seconds. After half
+	// of it, the HTTP and gRPC transports cancel the requests that still run.
+	// After all of it, fw stops waiting for a hook that hasn't returned, and
+	// Start returns ErrShutdownIncomplete.
 	ShutdownTimeout time.Duration
 	// FinalizationTimeout caps the shared Finalizer phase. Zero defaults to five
 	// seconds. When finalizers exist, up to half the remaining shutdown budget
@@ -110,19 +113,19 @@ func (a *App) RegisterModules(modules ...Module) error {
 // order of their dependencies.
 func (a *App) setup() error {
 	if a.shutdownTimeout < 0 {
-		return errors.New("fw: shutdown timeout cannot be negative")
+		return errors.New("shutdown timeout cannot be negative")
 	}
 	if a.finalizationTimeout < 0 {
-		return errors.New("fw: finalization timeout cannot be negative")
+		return errors.New("finalization timeout cannot be negative")
 	}
 	services, err := orderApplicationServices(a.applicationServices, a.services)
 	if err != nil {
-		return fmt.Errorf("fw: %w", err)
+		return err
 	}
 	a.applicationServices = services
 	modules, imports, err := orderModules(a.modules)
 	if err != nil {
-		return fmt.Errorf("fw: %w", err)
+		return err
 	}
 	a.modules = modules
 	a.moduleScopes = make(map[ModuleName]*ServiceRegistry, len(modules))
@@ -132,20 +135,21 @@ func (a *App) setup() error {
 	}
 	for i, transport := range a.transports {
 		if isNil(transport) {
-			return fmt.Errorf("fw: transport %d is nil", i)
+			return fmt.Errorf("transport %d is nil", i)
 		}
 	}
 	return nil
 }
 
 // registerModules calls Register in dependency order before initialization.
-func (a *App) registerModules() error {
+func (a *App) registerModules(ctx context.Context) error {
 	for _, mod := range a.modules {
 		name := mod.Name()
 		a.logger.Info("registering module", "module", name)
 		a.registeredModules = append(a.registeredModules, mod)
 		deps := a.moduleDeps(mod)
-		if err := a.call("module", string(name), "Register", func() error { return mod.Register(deps) }); err != nil {
+		register := func(context.Context) error { return mod.Register(deps) }
+		if err := a.callWithin(ctx, a.shutdownTimeout, "module", string(name), "Register", register); err != nil {
 			return fmt.Errorf("fw: register module %q: %w", name, err)
 		}
 	}
@@ -159,7 +163,8 @@ func (a *App) initModules(ctx context.Context) error {
 		a.logger.Info("initializing module", "module", name)
 		a.initializedModules = append(a.initializedModules, mod)
 		deps := a.moduleDeps(mod)
-		if err := a.call("module", string(name), "Init", func() error { return mod.Init(ctx, deps) }); err != nil {
+		init := func(ctx context.Context) error { return mod.Init(ctx, deps) }
+		if err := a.callWithin(ctx, a.shutdownTimeout, "module", string(name), "Init", init); err != nil {
 			return fmt.Errorf("fw: initialize module %q: %w", name, err)
 		}
 	}
@@ -174,14 +179,19 @@ func (a *App) moduleDeps(module Module) *Deps {
 }
 
 // closeResources closes the modules, and then the application services that
-// aren't Finalizers. Each one closes before those it depends on.
-func (a *App) closeResources() error {
+// aren't Finalizers. Each one closes before those it depends on, so one that's
+// still closing when ctx has ended keeps the rest open.
+func (a *App) closeResources(ctx context.Context) error {
 	var errs []error
 	for _, mod := range slices.Backward(a.registeredModules) {
 		name := mod.Name()
 		a.logger.Info("closing module", "module", name)
-		if err := a.call("module", string(name), "Close", mod.Close); err != nil {
+		err := a.callClose(ctx, "module", string(name), mod.Close)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("fw: close module %q: %w", name, err))
+		}
+		if errors.Is(err, errHookRunning) {
+			return errors.Join(errs...)
 		}
 	}
 	for _, svc := range slices.Backward(a.applicationServices) {
@@ -190,8 +200,12 @@ func (a *App) closeResources() error {
 		}
 		name := svc.Name()
 		a.logger.Info("closing service", "service", name)
-		if err := a.call("service", name, "Close", svc.Close); err != nil {
+		err := a.callClose(ctx, "service", name, svc.Close)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("fw: close application service %q: %w", name, err))
+		}
+		if errors.Is(err, errHookRunning) {
+			return errors.Join(errs...)
 		}
 	}
 	a.logger.Info("shutdown complete")
@@ -208,11 +222,18 @@ func (a *App) finalizeApplicationServices(ctx context.Context) error {
 			continue
 		}
 		name := svc.Name()
-		if err := a.call("service", name, "Finalize", func() error { return finalizer.Finalize(ctx) }); err != nil {
+		err := a.callWithin(ctx, stopGrace, "service", name, "Finalize", finalizer.Finalize)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("fw: finalize application service %q: %w", name, err))
 		}
-		if err := a.call("service", name, "Close", svc.Close); err != nil {
-			errs = append(errs, fmt.Errorf("fw: close application service %q: %w", name, err))
+		if !errors.Is(err, errHookRunning) {
+			err = a.callClose(ctx, "service", name, svc.Close)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("fw: close application service %q: %w", name, err))
+			}
+		}
+		if errors.Is(err, errHookRunning) {
+			return errors.Join(ErrShutdownIncomplete, errors.Join(errs...))
 		}
 	}
 	return errors.Join(errs...)

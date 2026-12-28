@@ -45,8 +45,25 @@ func RegisterModules[R any](modules []fw.Module, router R) error {
 	}
 	for _, module := range modules {
 		if httpModule, ok := module.(httpModule); ok {
-			httpModule.RegisterRoutes(router)
+			registerRoutes(module.Name(), func() { httpModule.RegisterRoutes(router) })
 		}
 	}
 	return nil
+}
+
+// registerRoutes adds the module's name to a panic, because routers panic on
+// routes that conflict, and only mention the path.
+func registerRoutes(module fw.ModuleName, register func()) {
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		err, ok := recovered.(error)
+		if !ok {
+			err = fmt.Errorf("%v", recovered)
+		}
+		panic(fmt.Errorf("module %q: register routes: %w", module, err))
+	}()
+	register()
 }

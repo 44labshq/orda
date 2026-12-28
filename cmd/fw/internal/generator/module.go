@@ -63,10 +63,6 @@ func NewModule(w io.Writer, name, modPath string, config ModuleConfig) (err erro
 		}
 	}
 
-	// If fw can't add the module to the modules file, unlisted says why.
-	importPath := moduleImportPath(modPath, n.Dir)
-	modules, unlisted := listModule(importPath, n.Package)
-
 	base := moduleDir(n.Dir)
 	if err := validateLocalDirectoryPath(filepath.Dir(base)); err != nil {
 		return err
@@ -84,11 +80,11 @@ func NewModule(w io.Writer, name, modPath string, config ModuleConfig) (err erro
 		}
 		defer removeProtoOnError(proto.path, &err)
 	}
+	// If fw can't add the module to the modules file, unlisted says why.
+	importPath := moduleImportPath(modPath, n.Dir)
+	unlisted := listModule(importPath, n.Package)
 	if unlisted == nil {
-		if err := writeFileAtomic(modules.path, modules.content, modules.mode.Perm()); err != nil {
-			return err
-		}
-		fmt.Fprintf(w, "  update %s\n", modules.path)
+		fmt.Fprintf(w, "  update %s\n", modulesFile)
 	}
 	if transport == ModuleTransportGRPC {
 		requireGRPCTransport(w)
@@ -494,14 +490,14 @@ import (
 
 // RegisterGRPC exposes the module's gRPC service.
 func (m *Module) RegisterGRPC(server *grpc.Server) {
-	{{ .Package }}pb.Register{{ .Pascal }}ServiceServer(server, newGRPCHandler(m.service, m.logger))
+	{{ .Package }}pb.Register{{ .PBName }}ServiceServer(server, newGRPCHandler(m.service, m.logger))
 }
 
 var _ fwgrpc.Module = (*Module)(nil)
 
 // grpcHandler serves {{ .Kebab }} requests over gRPC.
 type grpcHandler struct {
-	{{ .Package }}pb.Unimplemented{{ .Pascal }}ServiceServer
+	{{ .Package }}pb.Unimplemented{{ .PBName }}ServiceServer
 	service Service
 	logger  *slog.Logger
 }
@@ -511,28 +507,28 @@ func newGRPCHandler(service Service, logger *slog.Logger) *grpcHandler {
 	return &grpcHandler{service: service, logger: logger}
 }
 
-// Create{{ .Pascal }} handles the Create{{ .Pascal }} RPC.
-func (h *grpcHandler) Create{{ .Pascal }}(
+// Create{{ .PBName }} handles the Create{{ .Pascal }} RPC.
+func (h *grpcHandler) Create{{ .PBName }}(
 	ctx context.Context,
-	_ *{{ .Package }}pb.Create{{ .Pascal }}Request,
-) (*{{ .Package }}pb.Create{{ .Pascal }}Response, error) {
+	_ *{{ .Package }}pb.Create{{ .PBName }}Request,
+) (*{{ .Package }}pb.Create{{ .PBName }}Response, error) {
 	var entity {{ .Pascal }}
 	if err := h.service.Create(ctx, &entity); err != nil {
 		return nil, h.statusError("Create{{ .Pascal }}", err)
 	}
-	return &{{ .Package }}pb.Create{{ .Pascal }}Response{Id: entity.ID}, nil
+	return &{{ .Package }}pb.Create{{ .PBName }}Response{Id: entity.ID}, nil
 }
 
-// Get{{ .Pascal }} handles the Get{{ .Pascal }} RPC.
-func (h *grpcHandler) Get{{ .Pascal }}(
+// Get{{ .PBName }} handles the Get{{ .Pascal }} RPC.
+func (h *grpcHandler) Get{{ .PBName }}(
 	ctx context.Context,
-	request *{{ .Package }}pb.Get{{ .Pascal }}Request,
-) (*{{ .Package }}pb.Get{{ .Pascal }}Response, error) {
+	request *{{ .Package }}pb.Get{{ .PBName }}Request,
+) (*{{ .Package }}pb.Get{{ .PBName }}Response, error) {
 	entity, err := h.service.GetByID(ctx, request.GetId())
 	if err != nil {
 		return nil, h.statusError("Get{{ .Pascal }}", err)
 	}
-	return &{{ .Package }}pb.Get{{ .Pascal }}Response{Id: entity.ID}, nil
+	return &{{ .Package }}pb.Get{{ .PBName }}Response{Id: entity.ID}, nil
 }
 
 // statusError maps err to a gRPC status, and logs the errors that become
@@ -571,7 +567,7 @@ type Module struct {
 	logger  *slog.Logger
 }
 
-// New creates a {{ .Kebab }} module.
+// New creates the {{ .Kebab }} module.
 func New() *Module {
 	return &Module{}
 }

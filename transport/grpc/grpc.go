@@ -3,6 +3,7 @@
 // A [Transport] owns one gRPC server. It registers the services of every module
 // that is a [Module], and leaves other modules alone. It also serves gRPC's
 // standard health service, which reports whether the application is ready.
+// Only its Check and List methods are implemented, and not Watch.
 package fwgrpc
 
 import (
@@ -12,8 +13,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"reflect"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/charlesonunze/fw"
 	"google.golang.org/grpc"
@@ -33,13 +36,19 @@ type Module interface {
 //
 // When Server is nil, the transport builds one. That server recovers panics in
 // RPC handlers, logging them and returning codes.Internal to the client, and
-// limits each connection to 1,000 concurrent streams. ServerOptions are
-// applied after those defaults, so they can add TLS credentials, interceptors
-// or keepalive settings, and override the limits.
+// limits each connection to 1,000 concurrent streams. ServerOptions can add TLS
+// credentials, interceptors or keepalive settings, and override the limits.
+// Interceptors see the error of a panic and not the panic itself, so logs and
+// metrics count it. One that catches panics itself, to report them, needs a
+// Server that you build.
 //
 // A provided Server is used as it is: the transport adds nothing to it, and
 // setting ServerOptions as well is an error. Give it UnaryRecovery and
 // StreamRecovery to recover panics as the built server does.
+//
+// When the application stops, RPCs have half of its shutdown time to finish.
+// The transport then cancels those that still run, so that a stream can't keep
+// the application from closing its database.
 type Config struct {
 	Name          string
 	Addr          string
@@ -118,13 +127,14 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 
 	server := t.config.Server
 	if server == nil {
-		options := append(defaultServerOptions(t.Name(), deps.Logger), t.config.ServerOptions...)
-		server = grpc.NewServer(options...)
+		server = grpc.NewServer(serverOptions(t.Name(), deps.Logger, t.config.ServerOptions)...)
 	}
-	for _, module := range deps.Modules {
-		if grpcModule, ok := module.(Module); ok {
-			grpcModule.RegisterGRPC(server)
-		}
+	modules, err := grpcModules(deps.Modules)
+	if err != nil {
+		return err
+	}
+	for _, module := range modules {
+		module.RegisterGRPC(server)
 	}
 	registerHealth(server, deps.Health)
 
@@ -132,6 +142,21 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 	t.server = server
 	t.listener = listener
 	return nil
+}
+
+// grpcModules returns the modules that expose gRPC services. It refuses a
+// RegisterGRPC with another signature, which nothing would call.
+func grpcModules(modules []fw.Module) ([]Module, error) {
+	var found []Module
+	for _, module := range modules {
+		if grpcModule, ok := module.(Module); ok {
+			found = append(found, grpcModule)
+		} else if method, ok := reflect.TypeOf(module).MethodByName("RegisterGRPC"); ok {
+			return nil, fmt.Errorf("module %q: incompatible RegisterGRPC signature %v; expected RegisterGRPC(*grpc.Server)",
+				module.Name(), method.Type)
+		}
+	}
+	return found, nil
 }
 
 // Run serves gRPC until Stop is called or the server fails.
@@ -152,8 +177,10 @@ func (t *Transport) Run(context.Context) error {
 	return fmt.Errorf("grpc server: %w", err)
 }
 
-// Stop gracefully drains gRPC calls and force-stops the server when ctx
-// expires. It is safe to call after Prepare even when Run never started.
+// Stop waits for the RPCs that are being served. Halfway to ctx's deadline, it
+// closes all connections, which cancels the contexts of those that still run,
+// and it stops waiting for them when ctx ends. It is safe to call after Prepare
+// even when Run never started.
 func (t *Transport) Stop(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("grpc stop context is nil")
@@ -183,14 +210,21 @@ func (t *Transport) stop(ctx context.Context) error {
 		server.GracefulStop()
 		close(done)
 	}()
+	if deadline, ok := ctx.Deadline(); ok {
+		halfway := time.AfterFunc(time.Until(deadline)/2, func() {
+			logger.Warn("grpc connections are still open, cancelling their calls", "transport", t.Name())
+			server.Stop()
+		})
+		defer halfway.Stop()
+	}
 	select {
 	case <-done:
 		logger.Info("grpc server stopped gracefully", "transport", t.Name())
 		return closeListener(listener)
 	case <-ctx.Done():
 		logger.Warn("grpc graceful stop timed out, forcing stop", "transport", t.Name())
+		// This cancels the handlers' contexts, and doesn't wait for the handlers.
 		server.Stop()
-		<-done
 		return errors.Join(
 			fmt.Errorf("gracefully stop grpc server: %w", ctx.Err()),
 			closeListener(listener),

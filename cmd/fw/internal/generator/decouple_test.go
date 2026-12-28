@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -36,10 +37,44 @@ func TestMainTemplateUsesSelectedTransport(t *testing.T) {
 					t.Errorf("generated main missing %q:\n%s", want, main.content)
 				}
 			}
-			for _, unwanted := range tt.doNotWant {
+			for _, unwanted := range append(tt.doNotWant, "authentication") {
 				if strings.Contains(string(main.content), unwanted) {
 					t.Errorf("generated main unexpectedly contains %q:\n%s", unwanted, main.content)
 				}
+			}
+		})
+	}
+}
+
+// TestDecoupleWarnsThatTheServiceIsOpen checks that both the first step and
+// the new cmd/main.go say that nothing checks who calls the service.
+func TestDecoupleWarnsThatTheServiceIsOpen(t *testing.T) {
+	for _, tt := range []struct {
+		name, router, transport string
+		want                    string // the line after the comment
+	}{
+		{"chi", routerChi, "http", "\thttpTransport := fwhttp.New("},
+		{"gin", routerGin, "http", "\thttpTransport := fwhttp.New("},
+		{"grpc", routerChi, "grpc", "\tgrpcTransport := fwgrpc.New("},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			startProject(t)
+			addModule(t, "user", ModuleConfig{Router: tt.router})
+			writeFixture(t, filepath.Join("internal", "modules", "user", "user_grpc.go"), "package user\n\nimport \"google.golang.org/grpc\"\n\nfunc (m *Module) RegisterGRPC(*grpc.Server) {}\n")
+
+			var summary bytes.Buffer
+			if err := DecoupleModule(&summary, "user", "example.com/app", DecoupleConfig{ModulePath: "example.com/user-service", Output: "output", Port: ":8081", Transport: tt.transport, Router: tt.router}); err != nil {
+				t.Fatal(err)
+			}
+			if want := "Next steps:\n\n  1. Copy what this project's cmd/main.go sets up, such as authentication middleware"; !strings.Contains(summary.String(), want) {
+				t.Errorf("summary missing %q:\n%s", want, summary.String())
+			}
+			main, err := os.ReadFile(filepath.Join("output", "cmd", "main.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "\n\n\t// This service has no authentication yet. Add what the original project's\n\t// cmd/main.go sets up, such as middleware, TLS and limits.\n" + tt.want; !strings.Contains(string(main), want) {
+				t.Errorf("main.go missing %q:\n%s", want, main)
 			}
 		})
 	}
@@ -153,7 +188,7 @@ func (m *Module) RegisterGRPC(*grpc.Server) {}
 func TestDecoupleModuleRequiresAValidModulePath(t *testing.T) {
 	for _, tt := range []struct{ modulePath, want string }{
 		{"", "module path is required"},
-		{"order-service", "invalid Go module path"},
+		{"order service", "invalid Go module path"},
 		{"example.com/order-service\nreplace evil.invalid => /tmp", "invalid Go module path"},
 	} {
 		t.Run(tt.modulePath, func(t *testing.T) {
@@ -262,7 +297,7 @@ import _ "example.com/app/internal/modules/../outside"
 
 // readDeps returns the modules of example.com/app that module imports.
 func readDeps(module string) ([]string, error) {
-	files, _, err := readTree(moduleDir(module))
+	files, _, err := readTree(moduleDir(module), true)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +310,7 @@ func TestMoveImports(t *testing.T) {
 		source:         "example.com/app",
 		module:         names{Dir: "order"},
 		standIns:       []standIn{{names: names{Dir: "user"}}},
+		shared:         []string{"internal/database"},
 	}
 	path := filepath.Join("internal", "modules", "order", "order_grpc.go")
 	for _, tt := range []struct{ name, imported, want string }{
@@ -284,7 +320,11 @@ func TestMoveImports(t *testing.T) {
 		{"stand-in's subpackage", "example.com/app/internal/modules/user/pb", "example.com/app/internal/modules/user/pb"},
 		{"module without a stand-in", "example.com/app/internal/modules/ledger", "example.com/app/internal/modules/ledger"},
 		{"longer name", "example.com/app/internal/modules/orders", "example.com/app/internal/modules/orders"},
-		{"shared package", "example.com/app/internal/database", "example.com/app/internal/database"},
+		{"shared package", "example.com/app/internal/database", "order-service/internal/database"},
+		{"package below a shared one", "example.com/app/internal/database/seed", "example.com/app/internal/database/seed"},
+		{"package that stays", "example.com/app/internal/web", "example.com/app/internal/web"},
+		{"package named like the module", "example.com/app/order", "example.com/app/order"},
+		{"the project's root", "example.com/app", "example.com/app"},
 		{"other project", "example.com/other/internal/modules/order", "example.com/other/internal/modules/order"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -346,9 +386,15 @@ func TestDecoupleCopiesTheModulesProtoFiles(t *testing.T) {
 	copied := map[string]string{
 		"order/v1/order.proto":  "example.com/app/internal/modules/order/pb;orderpb",
 		"order/v1/events.proto": "example.com/app/internal/modules/order/events",
+		"common/v1/money.proto": "example.com/money",
+		"common/v1/unit.proto":  "example.com/unit",
+	}
+	imports := map[string]string{
+		"order/v1/order.proto":  "import \"google/protobuf/empty.proto\";\nimport \"common/v1/money.proto\";\n",
+		"common/v1/money.proto": "import public \"common/v1/unit.proto\";\nimport \"order/v1/order.proto\";\n",
 	}
 	for path, goPackage := range copied {
-		writeFixture(t, filepath.Join("proto", path), proto(goPackage))
+		writeFixture(t, filepath.Join("proto", path), proto(goPackage)+imports[path])
 	}
 	notCopied := []string{"user/v1/user.proto", "orders/v1/orders.proto", "google/api/http.proto", "notes.proto"}
 	writeFixture(t, filepath.Join("proto", notCopied[0]), proto("example.com/app/internal/modules/user/pb"))
@@ -364,11 +410,11 @@ func TestDecoupleCopiesTheModulesProtoFiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadFile(%q) error = %v", path, err)
 		}
-		want := proto(strings.Replace(goPackage, "example.com/app/", "example.com/order-service/", 1))
+		want := proto(strings.Replace(goPackage, "example.com/app/", "example.com/order-service/", 1)) + imports[path]
 		if string(content) != want {
 			t.Errorf("%s = %q, want %q", path, content, want)
 		}
-		if source, err := os.ReadFile(filepath.Join("proto", path)); err != nil || string(source) != proto(goPackage) {
+		if source, err := os.ReadFile(filepath.Join("proto", path)); err != nil || string(source) != proto(goPackage)+imports[path] {
 			t.Errorf("source %s changed: %q, %v", path, source, err)
 		}
 	}

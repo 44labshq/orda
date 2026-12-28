@@ -277,8 +277,8 @@ func TestProjectPromptUsesCommandStreams(t *testing.T) {
 		module    string
 		wantError string
 	}{
-		{name: "prompt", input: "  example.com/app  \n", wantError: `unsupported router "invalid"`},
-		{name: "flag", module: "example.com/app", wantError: `unsupported router "invalid"`},
+		{name: "prompt", input: "  example.com/my app  \n", wantError: `invalid Go module path "example.com/my app"`},
+		{name: "flag", module: "example.com/my app", wantError: `invalid Go module path "example.com/my app"`},
 		{name: "empty path", input: " \n", wantError: "module path is required"},
 		{name: "read failure", wantError: "read input"},
 	}
@@ -289,7 +289,7 @@ func TestProjectPromptUsesCommandStreams(t *testing.T) {
 			cmd.SetOut(&output)
 			cmd.SetErr(io.Discard)
 			cmd.SetIn(strings.NewReader(tt.input))
-			args := []string{"new", "app", "--router", "invalid"}
+			args := []string{"new", "app"}
 			if tt.module != "" {
 				args = append(args, "--module", tt.module)
 			}
@@ -353,24 +353,36 @@ func TestDecouplePromptsForTheModulePath(t *testing.T) {
 	}
 }
 
-func TestDecoupleChecksItsFlagsBeforeItAsks(t *testing.T) {
+func TestCommandsCheckTheirInputBeforeTheyAsk(t *testing.T) {
 	t.Chdir(t.TempDir())
 	writeCLIFile(t, "go.mod", "module example.com/app\n\ngo 1.26.9\n")
-	for flag, want := range map[string]string{
-		"--port=8081":      `invalid --port "8081": start it with a colon`,
-		"--transport=smtp": `unsupported transport "smtp"`,
+	writeCLIFile(t, ".fw.json", `{"router":"chi"}`)
+	if err := executeCLI(t, "gen", "module", "user"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ args, want string }{
+		{"new App", `invalid project name "App"`},
+		{"new internal", "internal already exists"},
+		{"new shop --router echo", `unsupported router "echo"`},
+		{"new shop --local nowhere", "nowhere\" does not contain go.mod"},
+		{"dec user --port 8081", `invalid --port "8081": start it with a colon`},
+		{"dec user --transport smtp", `unsupported transport "smtp"`},
+		{"dec user --transport grpc", `module "user" does not implement fwgrpc.Module`},
+		{"dec user --router gin", "--router gin conflicts with .fw.json router chi"},
+		{"dec user --output internal", `output path "internal" already exists`},
+		{"dec order", `module "order" not found`},
 	} {
 		cmd := newRootCommand()
 		var output bytes.Buffer
 		cmd.SetOut(&output)
 		cmd.SetErr(io.Discard)
-		cmd.SetIn(strings.NewReader("example.com/user\n"))
-		cmd.SetArgs([]string{"dec", "user", flag})
-		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("fw dec user %s = %v, want %q", flag, err, want)
+		cmd.SetIn(strings.NewReader("example.com/shop\n"))
+		cmd.SetArgs(strings.Fields(tt.args))
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("fw %s = %v, want %q", tt.args, err, tt.want)
 		}
 		if output.Len() > 0 {
-			t.Errorf("fw dec user %s printed %q first", flag, output.String())
+			t.Errorf("fw %s printed %q first", tt.args, output.String())
 		}
 	}
 }
@@ -385,6 +397,7 @@ func TestUsageIsPrintedOnlyForUsageErrors(t *testing.T) {
 		{[]string{"dec", "user", "--port", "8081"}, false}, // a flag's value, checked when it runs
 		{[]string{"dev", "--bogus"}, true},
 		{[]string{"gen", "module"}, true},
+		{[]string{"gen", "controller", "user"}, true},
 		{[]string{"gen", "transport", "user"}, true}, // without the required --transport
 	} {
 		cmd := newRootCommand()

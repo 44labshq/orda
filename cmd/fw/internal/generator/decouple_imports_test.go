@@ -41,7 +41,7 @@ import _ "example.com/app/internal/platform"
 `)
 	writeFixture(t, "internal/notes.txt", "example.com/app/internal/not_go")
 
-	files, others, err := readTree("internal")
+	files, others, err := readTree("internal", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,12 +77,12 @@ func TestReadTreeRejectsInvalidFiles(t *testing.T) {
 	t.Run("malformed import", func(t *testing.T) {
 		t.Chdir(t.TempDir())
 		writeFixture(t, "output/broken.go", "package broken\nimport (")
-		if _, _, err := readTree("output"); err == nil {
+		if _, _, err := readTree("output", true); err == nil {
 			t.Fatal("accepted malformed imports")
 		}
 	})
 	t.Run("missing directory", func(t *testing.T) {
-		if _, _, err := readTree(filepath.Join(t.TempDir(), "missing")); !os.IsNotExist(err) {
+		if _, _, err := readTree(filepath.Join(t.TempDir(), "missing"), true); !os.IsNotExist(err) {
 			t.Fatalf("error = %v, want missing directory", err)
 		}
 	})
@@ -95,7 +95,7 @@ func TestReadTreeRejectsInvalidFiles(t *testing.T) {
 		if err := os.Symlink("../outside.go", "output/linked.go"); err != nil {
 			t.Skipf("symlinks unavailable: %v", err)
 		}
-		if _, _, err := readTree("output"); err == nil || !strings.Contains(err.Error(), "non-regular") {
+		if _, _, err := readTree("output", true); err == nil || !strings.Contains(err.Error(), "non-regular") {
 			t.Fatalf("error = %v, want non-regular file", err)
 		}
 	})
@@ -133,7 +133,8 @@ import (
 `
 			writeFixture(t, "internal/modules/order/order_dependencies.go", source)
 			writeFixture(t, "internal/modules/order/pb/types.go", "package pb\n")
-			writeFixture(t, "internal/database/schema.go", "package database\n")
+			// It has to stay, because it uses a module that order doesn't.
+			writeFixture(t, "internal/database/schema.go", "package database\n\nimport _ \"example.com/app/internal/modules/ledger\"\n")
 
 			var buffer bytes.Buffer
 			if err := DecoupleModule(&buffer, "order", "example.com/app", DecoupleConfig{ModulePath: "example.com/order-service", Output: "output", Port: ":8081", Transport: tt.transport, Router: tt.router}); err != nil {
@@ -193,6 +194,9 @@ func TestDecoupleDoesNotWarnForSelfContainedModule(t *testing.T) {
 	output := buffer.String()
 	if strings.Contains(output, "warn") || strings.Contains(output, "source-project imports") {
 		t.Fatalf("unexpected diagnostic for self-contained module:\n%s", output)
+	}
+	if want := "  1. Copy what this project's cmd/main.go sets up, such as authentication middleware"; !strings.Contains(output, want) {
+		t.Errorf("summary missing %q:\n%s", want, output)
 	}
 }
 

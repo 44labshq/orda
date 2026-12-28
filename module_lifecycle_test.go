@@ -54,7 +54,7 @@ func TestModuleRegistrationOrderDoesNotAffectDependencyResolution(t *testing.T) 
 	if err := app.setup(); err != nil {
 		t.Fatalf("setup() error = %v", err)
 	}
-	if err := app.registerModules(); err != nil {
+	if err := app.registerModules(t.Context()); err != nil {
 		t.Fatalf("registerModules() error = %v", err)
 	}
 	if err := app.initModules(context.Background()); err != nil {
@@ -73,7 +73,7 @@ func TestModuleRegistrationOrderDoesNotAffectDependencyResolution(t *testing.T) 
 		t.Fatalf("lifecycle events = %v, want %v", events, want)
 	}
 
-	app.closeResources()
+	app.closeResources(t.Context())
 	want = append(want, "close module todo", "close module auth", "close module user")
 	if events := recorder.snapshot(); !slices.Equal(events, want) {
 		t.Fatalf("cleanup events = %v, want %v", events, want)
@@ -114,7 +114,7 @@ func TestModuleCannotResolveTransitivelyImportedService(t *testing.T) {
 	if err := app.setup(); err != nil {
 		t.Fatalf("setup() error = %v", err)
 	}
-	err := app.registerModules()
+	err := app.registerModules(t.Context())
 	if err == nil || !strings.Contains(err.Error(), `module "todo" cannot access provider type`) {
 		t.Fatalf("registerModules() error = %v, want direct-import access error", err)
 	}
@@ -154,7 +154,7 @@ func TestModuleScopeIncludesApplicationAndOwnedServices(t *testing.T) {
 	if err := app.setup(); err != nil {
 		t.Fatalf("setup() error = %v", err)
 	}
-	if err := app.registerModules(); err != nil {
+	if err := app.registerModules(t.Context()); err != nil {
 		t.Fatalf("registerModules() error = %v", err)
 	}
 	if err := app.initModules(context.Background()); err != nil {

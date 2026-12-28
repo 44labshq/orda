@@ -11,6 +11,7 @@ package fwhttp
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -47,11 +48,26 @@ type Middleware func(http.Handler) http.Handler
 // http.NewResponseController(w).SetReadDeadline(time.Time{}).
 //
 // When Server is provided, the transport owns its lifecycle, sets its Addr and
-// Handler, and leaves all other settings unchanged.
+// Handler, and leaves all other settings unchanged. It serves HTTPS if
+// Server.TLSConfig has a certificate, and plain HTTP otherwise.
 //
 // Whichever server is used, every request passes through panic recovery and
 // the MaxBodyBytes limit. A panicking handler is logged with its stack and
-// answered with 500; a panicking upgrade request is aborted instead.
+// answered with 500, unless its response has already begun: then the client
+// gets what was written, with the status it was written with. A panicking
+// upgrade request is aborted instead.
+//
+// Middleware sees that 500 and not the panic, so access logs and metrics count
+// it. An error reporter that catches panics itself belongs on the router.
+//
+// When the application stops, requests have half of its shutdown time to
+// finish. The transport then cancels the contexts of those that still run, so
+// that a stream can't keep the application from closing its database.
+//
+// It can't wait for a handler that takes over its connection, as one for
+// WebSockets does. It only cancels the context of that request, once the others
+// are done. So the module has to close these connections in its own Stop, and
+// wait there for the handlers to return: the database is still open then.
 type Config struct {
 	Name       string
 	Addr       string
@@ -62,7 +78,8 @@ type Config struct {
 	// MaxBodyBytes limits request bodies. Zero means 4 MiB and a negative
 	// value means no limit. A request that declares a larger Content-Length
 	// gets 413 before any handler runs; reading past the limit fails with
-	// *http.MaxBytesError.
+	// *http.MaxBytesError. The limit is for all routes: when one of them needs
+	// more, raise it here and wrap the others in http.MaxBytesHandler.
 	MaxBodyBytes int64
 }
 
@@ -75,6 +92,7 @@ type Transport struct {
 	logger   *slog.Logger
 	listener net.Listener // nil until Prepare succeeds
 	server   *http.Server
+	cancel   func() // cancels the contexts of the server's requests
 	running  bool
 	stopping atomic.Bool
 	stopOnce sync.Once
@@ -130,7 +148,9 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 		return errors.New("http transport is already prepared")
 	}
 
-	var handler http.Handler = t.adapter
+	// Panics are recovered on both sides of the middleware: inside, so that it
+	// sees the 500, and outside, for its own.
+	handler := recoverPanics(t.Name(), deps.Logger, t.adapter)
 	for i, middleware := range slices.Backward(t.config.Middleware) {
 		if middleware == nil {
 			return fmt.Errorf("http middleware %d is nil", i)
@@ -176,11 +196,19 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 
 	t.logger = deps.Logger
 	t.server = server
+	t.cancel = cancellableRequests(server)
 	t.listener = listener
 	return nil
 }
 
-// Run serves HTTP until Stop is called or the server fails.
+// hasCertificate reports whether config is meant for serving TLS. One without
+// a certificate may come from http2.ConfigureServer, which also sets it on
+// servers that don't use TLS.
+func hasCertificate(config *tls.Config) bool {
+	return config != nil && (len(config.Certificates) > 0 || config.GetCertificate != nil || config.GetConfigForClient != nil)
+}
+
+// Run serves HTTP or HTTPS until Stop is called or the server fails.
 func (t *Transport) Run(context.Context) error {
 	t.mu.Lock()
 	server, listener, logger := t.server, t.listener, t.logger
@@ -191,15 +219,21 @@ func (t *Transport) Run(context.Context) error {
 	}
 
 	logger.Info("starting http server", "transport", t.Name(), "addr", listener.Addr().String())
-	err := server.Serve(listener)
+	var err error
+	if hasCertificate(server.TLSConfig) {
+		err = server.ServeTLS(listener, "", "")
+	} else {
+		err = server.Serve(listener)
+	}
 	if t.stopping.Load() || errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 		return nil
 	}
 	return fmt.Errorf("http server: %w", err)
 }
 
-// Stop gracefully drains HTTP requests and force-closes the server when ctx
-// expires. It is safe to call after Prepare even when Run never started.
+// Stop waits for the requests that are being served. It cancels the contexts of
+// those that still run halfway to ctx's deadline, and force-closes the server
+// when ctx ends. It is safe to call after Prepare even when Run never started.
 func (t *Transport) Stop(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("http stop context is nil")
@@ -215,6 +249,7 @@ func (t *Transport) stop(ctx context.Context) error {
 
 	t.mu.Lock()
 	server, listener, logger, running := t.server, t.listener, t.logger, t.running
+	cancelRequests := t.cancel
 	t.mu.Unlock()
 	if listener == nil {
 		return nil
@@ -223,6 +258,16 @@ func (t *Transport) stop(ctx context.Context) error {
 		return closeListener(listener)
 	}
 
+	if deadline, ok := ctx.Deadline(); ok {
+		halfway := time.AfterFunc(time.Until(deadline)/2, func() {
+			logger.Warn("http connections are still open, cancelling their requests", "transport", t.Name())
+			cancelRequests()
+		})
+		defer halfway.Stop()
+	}
+	// Shutdown doesn't wait for a handler that took over its connection, such
+	// as a WebSocket's. This tells it to end.
+	defer cancelRequests()
 	if err := server.Shutdown(ctx); err != nil {
 		logger.Warn("http graceful shutdown failed, forcing close", "transport", t.Name(), "error", err)
 		err = fmt.Errorf("gracefully stop http server: %w", err)

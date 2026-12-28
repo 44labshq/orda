@@ -71,13 +71,16 @@ type templateData struct {
 
 // checkNewName rejects a name for a new module or service when Go couldn't
 // import its package, or when the file that registers it couldn't import it
-// beside its own names. Modules are registered in the modules file, and
-// services in cmd/main.go. In a project without a modules file, both are
-// registered in cmd/main.go, so a module and a service can't share a name.
+// beside its own names. Modules are registered in the modules file, or in a
+// project without one in cmd/main.go, where services are. It also rejects a
+// name that's taken. A module and a service can't share one either: the
+// module's own service has the module's name, and the app registers both.
 func checkNewName(input string, n names, modPath, kind string) error {
 	switch {
 	case n.Package == "main" || n.Package == "init":
 		return fmt.Errorf("invalid name %q: Go can't import a package named %s", input, n.Package)
+	case n.Package == "internal" || n.Package == "testdata" || n.Package == "vendor":
+		return fmt.Errorf("invalid name %q: Go has rules of its own for a directory named %s", input, n.Package)
 	case types.Universe.Lookup(n.Package) != nil:
 		return fmt.Errorf("invalid name %q: %s is predeclared in Go, and importing a package with that name would hide it", input, n.Package)
 	case n.Package == "modules" || n.Package == "services":
@@ -106,19 +109,20 @@ func checkNewName(input string, n names, modPath, kind string) error {
 	if reserved[n.Package] {
 		return fmt.Errorf("invalid name %q: %s already uses the name %s, so it couldn't import the %s", input, registeredIn, n.Package, kind)
 	}
-	if existing != nil {
-		return nil
-	}
 
-	other := kindService
-	if kind == kindService {
-		other = kindModule
+	for _, kind := range []string{kindModule, kindService} {
+		// fw v0.5 kept a name's underscores in its directory.
+		for _, dir := range []string{n.Package, strings.ReplaceAll(n.Kebab, "-", "_")} {
+			path := filepath.Join("internal", kind+"s", dir)
+			if err := checkAbsent(path, fmt.Errorf(
+				"invalid name %q: %s %s already exists, and an app has only one module or service of each name",
+				input, kind, path,
+			)); err != nil {
+				return err
+			}
+		}
 	}
-	otherDir := filepath.Join("internal", other+"s", n.Package)
-	return checkAbsent(otherDir, fmt.Errorf(
-		"invalid name %q: %s %s already exists, and cmd/main.go can't import two packages named %s",
-		input, other, otherDir, n.Package,
-	))
+	return nil
 }
 
 // mainNames returns every name that a generated cmd/main.go imports or

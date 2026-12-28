@@ -10,6 +10,9 @@
 //	})
 //	app := fw.New(fw.Config{Transports: []fw.Transport{httpTransport}})
 //
+// Chi lets a route replace an earlier one with the same method and pattern, and
+// reports nothing, also when the two belong to different modules.
+//
 // The adapter populates http.Request.Pattern with the matched Chi route
 // template so outer standard HTTP middleware can use low-cardinality route
 // names and metric attributes.

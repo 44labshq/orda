@@ -102,34 +102,49 @@ func TestRunnerErrorWhileStoppingIsReported(t *testing.T) {
 	}
 }
 
-func TestStopDuringStartupCancelsModuleInit(t *testing.T) {
-	recorder := &eventRecorder{}
-	initStarted := make(chan struct{})
-	module := &fakeModule{name: "todo", recorder: recorder, init: func(ctx context.Context, _ *Deps) error {
-		close(initStarted)
-		<-ctx.Done()
-		recorder.add("init cancelled module todo")
-		return ctx.Err()
-	}}
-	app := New(Config{Logger: discardLogger()})
-	app.RegisterModules(module)
+func TestShutdownDuringStartupIsNotAnError(t *testing.T) {
+	for _, hook := range []string{"init", "prepare"} {
+		for _, trigger := range []string{"context", "stop"} {
+			t.Run(hook+" "+trigger, func(t *testing.T) {
+				recorder := &eventRecorder{}
+				started := make(chan struct{})
+				waitForShutdown := func(ctx context.Context) error {
+					close(started)
+					<-ctx.Done()
+					recorder.add("cancelled")
+					return ctx.Err()
+				}
+				module := &fakeModule{name: "todo", recorder: recorder}
+				transport := &fakeTransport{name: "http"}
+				if hook == "init" {
+					module.init = func(ctx context.Context, _ *Deps) error { return waitForShutdown(ctx) }
+				} else {
+					transport.prepare = func(ctx context.Context, _ TransportDeps) error { return waitForShutdown(ctx) }
+				}
+				app := New(Config{Logger: discardLogger(), Transports: []Transport{transport}})
+				app.RegisterModules(module)
 
-	startDone := make(chan error, 1)
-	go func() { startDone <- app.Start(context.Background()) }()
-	waitForSignal(t, initStarted, "module initialization")
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				startDone := make(chan error, 1)
+				go func() { startDone <- app.Start(ctx) }()
+				waitForSignal(t, started, hook)
+				if trigger == "context" {
+					cancel()
+				}
+				if err := app.Stop(t.Context()); err != nil {
+					t.Errorf("Stop() error = %v", err)
+				}
+				if err := <-startDone; err != nil {
+					t.Errorf("Start() error = %v", err)
+				}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := app.Stop(ctx); err != nil {
-		t.Fatalf("Stop() error = %v", err)
+				events := recorder.snapshot()
+				assertBefore(t, events, "cancelled", "stop module todo")
+				assertBefore(t, events, "stop module todo", "close module todo")
+			})
+		}
 	}
-	if err := <-startDone; err != nil {
-		t.Fatalf("Start() error = %v, want graceful startup cancellation", err)
-	}
-
-	events := recorder.snapshot()
-	assertBefore(t, events, "init cancelled module todo", "stop module todo")
-	assertBefore(t, events, "stop module todo", "close module todo")
 }
 
 // A hook that ignores a shutdown still finishes, but the next step of startup
@@ -538,36 +553,53 @@ func TestStartupStopFailureSkipsFinalization(t *testing.T) {
 	})
 }
 
-func TestStopCancellationReachesFinalizer(t *testing.T) {
+// Only the deadline of Stop's context limits the shutdown.
+func TestCancellingStopDoesNotBreakOffShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		recorder := &eventRecorder{}
-		finalizeStarted := make(chan struct{})
+		stopping, release := make(chan struct{}), make(chan struct{})
 		app := New(Config{Logger: discardLogger()})
-		registerService(t, app, &fakeFinalizer{
-			fakeService: fakeService{name: "observability", recorder: recorder},
-			finalize: func(ctx context.Context) error {
-				close(finalizeStarted)
-				<-ctx.Done()
-				return ctx.Err()
-			},
-		})
+		registerService(t, app, &fakeService{name: "river", recorder: recorder, stop: func(ctx context.Context) error {
+			close(stopping)
+			<-release
+			return ctx.Err()
+		}})
 		startDone := make(chan error, 1)
 		go func() { startDone <- app.Start(t.Context()) }()
 		synctest.Wait()
 		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
 		stopDone := make(chan error, 1)
 		go func() { stopDone <- app.Stop(ctx) }()
-		<-finalizeStarted
+		<-stopping
 		cancel()
 
 		if err := <-stopDone; !errors.Is(err, context.Canceled) {
-			t.Fatalf("Stop() error = %v, want cancellation", err)
+			t.Fatalf("Stop() error = %v, want its wait to end with the context", err)
 		}
-		if err := <-startDone; !errors.Is(err, context.Canceled) {
-			t.Fatalf("Start() error = %v, want cancellation", err)
+		close(release)
+		if err := <-startDone; err != nil {
+			t.Fatalf("Start() error = %v, want a clean shutdown", err)
 		}
-		assertContains(t, recorder.snapshot(), "close service observability")
+		assertContains(t, recorder.snapshot(), "close service river")
+	})
+}
+
+// A job ends its application with return app.Stop(ctx), though shutdown
+// cancels that context first.
+func TestRunnerStopsTheApplicationWithItsOwnContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &eventRecorder{}
+		app := New(Config{Logger: discardLogger()})
+		registerService(t, app, &fakeService{name: "postgres", recorder: recorder})
+		app.RegisterModules(&fakeModule{name: "import", run: func(ctx context.Context) error {
+			defer time.Sleep(time.Second) // it still tidies up
+			return app.Stop(ctx)
+		}})
+
+		if err := app.Start(t.Context()); err != nil {
+			t.Fatalf("Start() error = %v, want a clean shutdown", err)
+		}
+		assertContains(t, recorder.snapshot(), "close service postgres")
 	})
 }
 

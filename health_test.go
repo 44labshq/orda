@@ -612,6 +612,50 @@ func TestShutdownCancelsHealthChecksBeforeClosingModules(t *testing.T) {
 	}
 }
 
+func TestShutdownNamesStuckHealthChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		stuck := func(context.Context) error { <-release; return nil }
+		recorder := &eventRecorder{}
+		app := New(Config{Logger: discardLogger()})
+		app.RegisterModules(
+			&fakeModule{name: "user", recorder: recorder, health: stuck},
+			&fakeModule{name: "order", recorder: recorder},
+		)
+		registerService(t, app, &fakeService{name: "postgres", recorder: recorder, health: stuck})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		startDone := make(chan error, 1)
+		go func() { startDone <- app.Start(ctx) }()
+		synctest.Wait()
+		go app.evaluateHealth(t.Context())
+		synctest.Wait()
+		cancel()
+
+		err := <-startDone
+		want := "wait for health checks: context deadline exceeded: still running: module user, service postgres"
+		if !errors.Is(err, ErrShutdownIncomplete) || !strings.Contains(err.Error(), want) {
+			t.Errorf("Start() error = %v, want an incomplete shutdown: %s", err, want)
+		}
+		assertNoShutdownCleanup(t, recorder.snapshot())
+		close(release)
+	})
+}
+
+func TestHealthChecksThatEndedAreNotWaitedFor(t *testing.T) {
+	app := New(Config{Logger: discardLogger()})
+	app.RegisterModules(&fakeModule{name: "user", recorder: &eventRecorder{}})
+	markRunning(app)
+	app.evaluateHealth(t.Context())
+	app.health.close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := app.health.wait(ctx); err != nil {
+		t.Errorf("wait() with an ended context and no check running = %v, want nil", err)
+	}
+}
+
 // markRunning makes app count as running, so that its health depends only on
 // its checks. Components must be registered before.
 func markRunning(app *App) {

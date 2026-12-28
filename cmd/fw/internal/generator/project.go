@@ -23,16 +23,13 @@ type projectData struct {
 	Router     string // chi or gin, for the HTTP transport
 	Transport  string // http or grpc
 	Port       string // the listen address, e.g. ":8080"
+	Decoupled  bool   // whether it's a module of another project
 }
 
-// NewProject scaffolds a runnable project using the selected router adapter.
-// If localFWPath is non-empty, replace directives point to the local framework
-// and adapter modules.
-func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err error) {
+// CheckNewProject reports what NewProject would refuse, apart from the module
+// path, so that the CLI can say so before it asks for one.
+func CheckNewProject(name, router, localFWPath string) error {
 	if err := validateProjectName(name); err != nil {
-		return err
-	}
-	if err := validateModulePath(modulePath); err != nil {
 		return err
 	}
 	if err := validateRouter(router); err != nil {
@@ -43,8 +40,21 @@ func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err 
 			return err
 		}
 	}
+	return checkAbsent(name, fmt.Errorf("%s already exists", name))
+}
+
+// NewProject scaffolds a runnable project using the selected router adapter.
+// If localFWPath is non-empty, replace directives point to the local framework
+// and adapter modules.
+func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err error) {
+	if err := CheckNewProject(name, router, localFWPath); err != nil {
+		return err
+	}
+	if err := validateModulePath(modulePath); err != nil {
+		return err
+	}
 	const port = "8080"
-	main, err := render(filepath.Join(name, "cmd", "main.go"), projectMainTmpl, projectData{
+	main, err := render(filepath.Join("cmd", "main.go"), projectMainTmpl, projectData{
 		ModulePath: modulePath,
 		Router:     router,
 		Transport:  ModuleTransportHTTP,
@@ -53,13 +63,13 @@ func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err 
 	if err != nil {
 		return err
 	}
-	modules := &projectFile{path: filepath.Join(name, modulesFile), content: []byte(modulesFileContent)}
+	modules := &projectFile{path: modulesFile, content: []byte(modulesFileContent)}
 
 	if err := createGeneratedDir(name); err != nil {
 		return err
 	}
 	defer cleanupGeneratedDir(name, &err)
-	if err := createFiles(w, "", main, modules); err != nil {
+	if err := createFiles(w, name, main, modules); err != nil {
 		return err
 	}
 	if err := writeDevelopmentFiles(w, name); err != nil {
@@ -84,7 +94,11 @@ func NewProject(w io.Writer, name, modulePath, router, localFWPath string) (err 
 	}
 
 	fmt.Fprintf(w, "\nProject %q created successfully!\n", name)
-	fmt.Fprintf(w, "\n  cd %s\n  fw gen module <name>\n  fw gen service <name>\n  fw dev\n\n", name)
+	fmt.Fprintf(w, "\n")
+	if inWorkspace() {
+		fmt.Fprintf(w, "  go work use %s\n", name)
+	}
+	fmt.Fprintf(w, "  cd %s\n  fw gen module <name>\n  fw gen service <name>\n  fw dev\n\n", name)
 
 	return nil
 }
@@ -230,6 +244,21 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+{{- if eq .Router "chi" }}
+	router := chi.NewRouter()
+{{- else if eq .Router "gin" }}
+	// Gin starts in debug mode, which prints a warning and every route.
+	// Set GIN_MODE=debug to get that back.
+	if os.Getenv(gin.EnvGinMode) == "" {
+		gin.SetMode(gin.ReleaseMode)
+	}
+	router := gin.New()
+{{- end }}
+{{- if .Decoupled }}
+
+	// This service has no authentication yet. Add what the original project's
+	// cmd/main.go sets up, such as middleware, TLS and limits.
+{{- end }}
 {{- if eq .Transport "grpc" }}
 	grpcTransport := fwgrpc.New(fwgrpc.Config{
 		Addr: "{{ .Port }}",
@@ -238,16 +267,6 @@ func main() {
 		Transports: []fw.Transport{grpcTransport},
 	})
 {{- else }}
-{{- if eq .Router "chi" }}
-	router := chi.NewRouter()
-{{- else }}
-	// Gin starts in debug mode, which prints a warning and every route.
-	// Set GIN_MODE=debug to get that back.
-	if os.Getenv(gin.EnvGinMode) == "" {
-		gin.SetMode(gin.ReleaseMode)
-	}
-	router := gin.New()
-{{- end }}
 	httpTransport := fwhttp.New(fwrouter.NewAdapter(router), fwhttp.Config{
 		Addr: "{{ .Port }}",
 	})

@@ -26,8 +26,10 @@ func assertDevelopmentFiles(t *testing.T, output string) {
 	if err != nil {
 		t.Fatalf("ReadFile(%q) error = %v", gitignorePath, err)
 	}
-	if !strings.Contains(string(gitignore), "/tmp/") {
-		t.Errorf("generated .gitignore does not exclude Air output:\n%s", gitignore)
+	for _, want := range []string{"\n/tmp/\n", "\n.env*\n!.env.example\n"} {
+		if !strings.Contains(string(gitignore), want) {
+			t.Errorf("generated .gitignore is missing %q:\n%s", want, gitignore)
+		}
 	}
 }
 
@@ -54,6 +56,8 @@ func TestEnsureAirConfigCreatesCurrentConfig(t *testing.T) {
 		// Long enough for fw's 30-second shutdown budget.
 		`kill_delay = "35s"`,
 		`send_interrupt = true`,
+		// Templates and queries too, which many apps embed.
+		`include_ext = ["env", "go", "html", "json", "sql", "tmpl", "toml", "tpl", "yaml", "yml"]`,
 	} {
 		if !strings.Contains(config, want) {
 			t.Errorf("generated Air configuration missing %q:\n%s", want, config)

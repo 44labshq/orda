@@ -303,7 +303,7 @@ func TestAppRegisterServiceReturnsErrorsImmediately(t *testing.T) {
 		t.Fatalf("GetService[registryPublisher]() = %#v, %v; want registered service", publisher, err)
 	}
 
-	app.closeResources()
+	app.closeResources(t.Context())
 	if events := recorder.snapshot(); len(events) != 1 {
 		t.Fatalf("closing the resources did %v, want only the accepted service closed", events)
 	}

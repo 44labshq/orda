@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 
 	"github.com/charlesonunze/fw"
 	"google.golang.org/grpc"
@@ -15,23 +16,26 @@ import (
 // keep open at once. grpc-go's own default is unlimited.
 const defaultMaxConcurrentStreams = 1000
 
-// defaultServerOptions are applied when the transport builds the server,
-// ahead of Config.ServerOptions so those can override the limits. The
-// interceptors are chained, so they never conflict with interceptors the
-// caller installs.
-func defaultServerOptions(transport string, logger *slog.Logger) []grpc.ServerOption {
+// serverOptions returns the options of the server that the transport builds.
+// The caller's come after the limit, so that they can override it. Panics are
+// recovered on both sides of the caller's interceptors: inside, so that those
+// see an error, and outside, for their own. The recovery is chained, so it
+// never conflicts with an interceptor that the caller installs.
+func serverOptions(transport string, logger *slog.Logger, callers []grpc.ServerOption) []grpc.ServerOption {
 	logger = logger.With("transport", transport)
-	return []grpc.ServerOption{
+	recovery := []grpc.ServerOption{
 		grpc.ChainUnaryInterceptor(UnaryRecovery(logger)),
 		grpc.ChainStreamInterceptor(StreamRecovery(logger)),
-		grpc.MaxConcurrentStreams(defaultMaxConcurrentStreams),
 	}
+	limit := []grpc.ServerOption{grpc.MaxConcurrentStreams(defaultMaxConcurrentStreams)}
+	return slices.Concat(recovery, limit, callers, recovery)
 }
 
 // UnaryRecovery returns an interceptor that recovers a panic in a unary RPC
 // handler. It logs the panic to logger with its stack, and sends the client
 // codes.Internal without the panic value. The server the transport builds
-// uses it; add it to a Config.Server you build yourself:
+// uses it; add it to a Config.Server you build yourself, after the interceptors
+// that should see that error instead of the panic:
 //
 //	grpc.NewServer(grpc.ChainUnaryInterceptor(fwgrpc.UnaryRecovery(logger)))
 func UnaryRecovery(logger *slog.Logger) grpc.UnaryServerInterceptor {

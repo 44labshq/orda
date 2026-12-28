@@ -68,6 +68,25 @@ func TestPrepareUsesDefaultsAndRegistersGRPCModules(t *testing.T) {
 	}
 }
 
+type incompatibleModule struct{ fw.Module }
+
+func (incompatibleModule) RegisterGRPC(grpc.ServiceRegistrar) {}
+
+func TestPrepareRefusesAnotherRegisterGRPCSignature(t *testing.T) {
+	compatible := &testModule{}
+	server := grpc.NewServer()
+	transport := New(Config{Addr: "127.0.0.1:0", Server: server})
+
+	err := transport.Prepare(t.Context(), testDeps(compatible, incompatibleModule{&testModule{}}))
+	if err == nil || !strings.Contains(err.Error(), `module "user": incompatible RegisterGRPC signature`) ||
+		!strings.Contains(err.Error(), "expected RegisterGRPC(*grpc.Server)") {
+		t.Fatalf("Prepare() error = %v, want one that names the module and the right signature", err)
+	}
+	if compatible.registrations != 0 || len(server.GetServiceInfo()) != 0 {
+		t.Error("services were registered before the signatures were checked")
+	}
+}
+
 func TestAddrReportsBoundAddress(t *testing.T) {
 	transport := New(Config{Addr: "127.0.0.1:0"})
 	if address := transport.Addr(); address != nil {
@@ -213,50 +232,76 @@ func TestHealthServiceReportsOverallApplicationHealth(t *testing.T) {
 	}
 }
 
-func TestStopForcesActiveRPCClosedAfterDeadline(t *testing.T) {
-	started := make(chan struct{})
-	stopped := make(chan struct{})
-	server := grpc.NewServer()
-	server.RegisterService(&blockingServiceDesc, &blockingServer{started: started, stopped: stopped})
-	transport := New(Config{Addr: "127.0.0.1:0", Server: server})
-	if err := transport.Prepare(context.Background(), testDeps()); err != nil {
-		t.Fatalf("Prepare() error = %v", err)
-	}
-	runDone := make(chan error, 1)
-	go func() { runDone <- transport.Run(context.Background()) }()
+// A call that never ends by itself, such as a stream, is cancelled halfway to
+// the deadline of Stop. It only fails the shutdown if it ignores its context.
+func TestStopCancelsActiveRPCHalfwayToItsDeadline(t *testing.T) {
+	for _, ignoresContext := range []bool{false, true} {
+		t.Run(fmt.Sprintf("handler ignores its context %t", ignoresContext), func(t *testing.T) {
+			started := make(chan struct{})
+			stopped := make(chan struct{})
+			blocking := &blockingServer{started: started, stopped: stopped}
+			var want error
+			if ignoresContext {
+				want = context.DeadlineExceeded
+				blocking.release = make(chan struct{})
+				defer close(blocking.release)
+			}
+			server := grpc.NewServer()
+			server.RegisterService(&blockingServiceDesc, blocking)
+			transport := New(Config{Addr: "127.0.0.1:0", Server: server})
+			if err := transport.Prepare(context.Background(), testDeps()); err != nil {
+				t.Fatalf("Prepare() error = %v", err)
+			}
+			runDone := make(chan error, 1)
+			go func() { runDone <- transport.Run(context.Background()) }()
 
-	conn, err := grpc.NewClient(
-		"passthrough:///"+transport.Addr().String(),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
-	if err != nil {
-		t.Fatalf("grpc.NewClient() error = %v", err)
-	}
-	defer conn.Close()
-	rpcDone := make(chan error, 1)
-	go func() {
-		rpcDone <- conn.Invoke(
-			context.Background(),
-			"/test.Blocker/Block",
-			&grpc_health_v1.HealthCheckRequest{},
-			&grpc_health_v1.HealthCheckResponse{},
-		)
-	}()
-	waitForSignal(t, started, "gRPC call")
+			conn, err := grpc.NewClient(
+				"passthrough:///"+transport.Addr().String(),
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+			)
+			if err != nil {
+				t.Fatalf("grpc.NewClient() error = %v", err)
+			}
+			defer conn.Close()
+			rpcDone := make(chan error, 1)
+			go func() {
+				rpcDone <- conn.Invoke(
+					context.Background(),
+					"/test.Blocker/Block",
+					&grpc_health_v1.HealthCheckRequest{},
+					&grpc_health_v1.HealthCheckResponse{},
+				)
+			}()
+			waitForSignal(t, started, "gRPC call")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := transport.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Stop() error = %v, want deadline exceeded", err)
-	}
-	waitForSignal(t, stopped, "forced gRPC call cancellation")
-	if err := <-runDone; err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	select {
-	case <-rpcDone:
-	case <-time.After(time.Second):
-		t.Fatal("gRPC client remained blocked after forced stop")
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			begin := time.Now()
+			stopDone := make(chan error, 1)
+			go func() { stopDone <- transport.Stop(ctx) }()
+			select {
+			case err := <-stopDone:
+				if !errors.Is(err, want) {
+					t.Fatalf("Stop() error = %v, want %v", err, want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Stop() waits for the handler")
+			}
+			if !ignoresContext {
+				waitForSignal(t, stopped, "the end of the call's context")
+			}
+			if took := time.Since(begin); took < 250*time.Millisecond {
+				t.Errorf("Stop() cancelled the call after %s, want at least half of its 500 ms", took)
+			}
+			if err := <-runDone; err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			select {
+			case <-rpcDone:
+			case <-time.After(time.Second):
+				t.Fatal("gRPC client remained blocked after forced stop")
+			}
+		})
 	}
 }
 
@@ -284,6 +329,7 @@ type blocker interface {
 type blockingServer struct {
 	started  chan struct{}
 	stopped  chan struct{}
+	release  chan struct{} // when set, Block waits for it instead of its context
 	stopOnce sync.Once
 }
 
@@ -292,6 +338,10 @@ func (s *blockingServer) Block(
 	_ *grpc_health_v1.HealthCheckRequest,
 ) (*grpc_health_v1.HealthCheckResponse, error) {
 	close(s.started)
+	if s.release != nil {
+		<-s.release
+		return nil, nil
+	}
 	<-ctx.Done()
 	s.stopOnce.Do(func() { close(s.stopped) })
 	return nil, ctx.Err()
@@ -537,6 +587,59 @@ func TestServerOptionsApplyAfterDefaults(t *testing.T) {
 	}
 	if _, err := client.Check(ctx, &grpc_health_v1.HealthCheckRequest{}); status.Code(err) != codes.Internal {
 		t.Fatalf("panic with caller options error = %v, want codes.Internal from the default recovery", err)
+	}
+}
+
+// Interceptors in ServerOptions, such as those of a metrics package, count a
+// panic as an error. One that panics itself is recovered too.
+func TestPanicsAreRecoveredOnBothSidesOfInterceptors(t *testing.T) {
+	seen := make(chan codes.Code, 2)
+	logger := &recordingLogger{}
+	deps := testDeps(&panickingModule{})
+	deps.Logger = slog.New(logger)
+	client := grpc_health_v1.NewHealthClient(serveTransport(t, New(Config{Addr: "127.0.0.1:0", ServerOptions: []grpc.ServerOption{
+		grpc.ChainUnaryInterceptor(func(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			if info.FullMethod == grpc_health_v1.Health_List_FullMethodName {
+				panic("boom in interceptor")
+			}
+			response, err := handler(ctx, request)
+			seen <- status.Code(err)
+			return response, err
+		}),
+		grpc.ChainStreamInterceptor(func(server any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			err := handler(server, stream)
+			seen <- status.Code(err)
+			return err
+		}),
+	}}), deps))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	if _, err := client.Check(ctx, &grpc_health_v1.HealthCheckRequest{}); status.Code(err) != codes.Internal {
+		t.Errorf("unary panic error = %v, want codes.Internal", err)
+	}
+	watch, err := client.Watch(ctx, &grpc_health_v1.HealthCheckRequest{})
+	if err != nil {
+		t.Fatalf("Watch() error = %v", err)
+	}
+	if _, err := watch.Recv(); status.Code(err) != codes.Internal {
+		t.Errorf("stream panic error = %v, want codes.Internal", err)
+	}
+	for _, kind := range []string{"unary", "stream"} {
+		select {
+		case code := <-seen:
+			if code != codes.Internal {
+				t.Errorf("the %s interceptor saw %s, want Internal", kind, code)
+			}
+		default:
+			t.Errorf("the %s interceptor saw the panic instead of an error", kind)
+		}
+	}
+	if _, err := client.List(ctx, &grpc_health_v1.HealthListRequest{}); status.Code(err) != codes.Internal {
+		t.Errorf("interceptor panic error = %v, want codes.Internal", err)
+	}
+	if entries := logger.snapshot(); len(entries) != 3 {
+		t.Errorf("error logs = %+v, want one for each panic", entries)
 	}
 }
 

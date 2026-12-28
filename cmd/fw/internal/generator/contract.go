@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/format"
 	"go/token"
+	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -46,88 +47,170 @@ func (m *moduleSource) constName() string {
 }
 
 // contract renders the copy of the module's contract that its stand-in keeps:
-// its Service interface, the types that Service mentions and the types those
-// mention, and its exported errors made with errors.New or fmt.Errorf. Each
-// keeps its comments, and they keep their order in the module.
-func (m *moduleSource) contract() (*projectFile, error) {
+// its Service interface and its exported errors, with everything they use. The
+// types among that bring their methods and constants. Each declaration keeps
+// its comments, and they keep their order in the module.
+//
+// checkImport reports a package that the new project can't have. leftOut says
+// which exported methods the types lost, and why.
+func (m *moduleSource) contract(checkImport func(importPath string) error) (file *projectFile, leftOut []string, err error) {
 	if _, ok := m.types["Service"]; !ok {
-		return nil, errors.New("it has no Service interface")
+		return nil, nil, errors.New("it has no Service interface")
 	}
 	if _, ok := m.interfaceNamed("Service"); !ok {
-		return nil, errors.New("its Service is not an interface")
+		return nil, nil, errors.New("its Service is not an interface")
 	}
-	imports := importSet{}
-	mentioned, err := m.mentionedTypes("Service", imports)
+	c := &contractCopy{module: m, copied: map[ast.Node]bool{}, imports: importSet{}, lost: map[string]error{}}
+	err = c.add("Service")
+	for file, decl := range m.declarations() {
+		if general, ok := decl.(*ast.GenDecl); ok && general.Tok == token.VAR {
+			for _, spec := range general.Specs {
+				if value := spec.(*ast.ValueSpec); isSentinelError(file, value) {
+					err = cmp.Or(err, c.add(value.Names[0].Name))
+				}
+			}
+		}
+	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+
+	c.checkImport = checkImport
+	needed := c.clone()
+	// What uses a method that can't be copied has to go too, and by then it may
+	// be in the copy. So this starts again until it loses no more methods.
+	for again := true; again; {
+		c, leftOut, again = needed.clone(), nil, false
+		for _, name := range slices.Sorted(maps.Keys(m.decls)) {
+			// An exported error type, such as LimitError, comes with its method.
+			if receiver, method, _ := strings.Cut(name, "."); method == "Error" && ast.IsExported(receiver) {
+				_ = c.try(name)
+			}
+		}
+		for i := 0; i < len(c.types); i++ {
+			for _, name := range m.members[c.types[i]] {
+				err := c.try(name)
+				if err == nil {
+					continue
+				}
+				_, method, isMethod := strings.Cut(name, ".")
+				if isMethod && c.lost[method] == nil {
+					c.lost[method] = fmt.Errorf("it uses %s, which can't be copied: %w", name, err)
+					again = true
+				}
+				if ast.IsExported(method) {
+					leftOut = append(leftOut, fmt.Sprintf("%s: %v", name, err))
+				}
+			}
+		}
 	}
 
 	var decls []string
-	for _, file := range m.files {
-		for _, decl := range file.syntax.Decls {
-			general, ok := decl.(*ast.GenDecl)
-			if !ok {
-				continue
-			}
+	for file, decl := range m.declarations() {
+		if c.copied[decl] {
+			decls = append(decls, file.declText(decl))
+			continue
+		}
+		if general, ok := decl.(*ast.GenDecl); ok {
 			for _, spec := range general.Specs {
-				switch spec := spec.(type) {
-				case *ast.TypeSpec:
-					if mentioned[spec] {
-						decls = append(decls, file.specText(general, spec))
-					}
-				case *ast.ValueSpec:
-					if general.Tok == token.VAR && isSentinelError(file, spec) {
-						imports.addSelectors(file, spec.Values)
-						decls = append(decls, file.specText(general, spec))
-					}
+				if c.copied[spec] {
+					decls = append(decls, file.specText(general, spec))
 				}
 			}
 		}
 	}
-
-	source := "package " + m.Package + "\n\n" + imports.declaration() + "\n" + strings.Join(decls, "\n\n") + "\n"
+	source := "package " + m.Package + "\n\n" + c.imports.declaration() + "\n" + strings.Join(decls, "\n\n") + "\n"
 	formatted, err := format.Source([]byte(source))
 	if err != nil {
-		return nil, fmt.Errorf("format the copy of its contract: %w", err)
+		return nil, nil, fmt.Errorf("format the copy of its contract: %w", err)
 	}
-	return parseGo(modulePrefix(m.names)+"_service.go", formatted)
+	file, err = parseGo(modulePrefix(m.names)+"_service.go", formatted)
+	return file, leftOut, err
 }
 
-// mentionedTypes returns the declarations of the module's type name, the
-// types that it mentions and the types those mention. It adds the packages
-// they use to imports.
-func (m *moduleSource) mentionedTypes(name string, imports importSet) (map[ast.Spec]bool, error) {
-	mentioned := map[ast.Spec]bool{}
-	var unclear error
-	var visit func(name string)
-	visit = func(name string) {
-		decl, ok := m.types[name]
-		if !ok || mentioned[decl.spec] {
-			return
+// contractCopy is what a stand-in copies from a module.
+type contractCopy struct {
+	module      *moduleSource
+	copied      map[ast.Node]bool // declarations, or specs of them
+	types       []string          // the types among them
+	imports     importSet
+	checkImport func(importPath string) error // nil while adding what it can't do without
+	lost        map[string]error              // by the name of a method that can't be copied, why its users can't
+}
+
+// add adds the declaration of name and everything that it uses.
+func (c *contractCopy) add(name string) error {
+	if name == "Name" { // the stand-in declares it
+		return nil
+	}
+	d := c.module.decls[name]
+	node := d.node()
+	if c.copied[node] {
+		return nil
+	}
+	c.copied[node] = true
+	switch spec := d.spec.(type) {
+	case *ast.TypeSpec:
+		c.types = append(c.types, name)
+	case *ast.ValueSpec:
+		if c.checkImport != nil && d.decl.(*ast.GenDecl).Tok == token.VAR && len(spec.Values) == 0 {
+			return fmt.Errorf("it uses %s, which has no initial value", name)
 		}
-		mentioned[decl.spec] = true
-		parameters := map[string]bool{}
-		if decl.spec.TypeParams != nil {
-			for _, field := range decl.spec.TypeParams.List {
-				for _, name := range field.Names {
-					parameters[name.Name] = true
-				}
+	}
+	declared, imported, selected := c.module.uses(d.file, node)
+	for _, name := range imported {
+		if spec, err := d.file.importFor(name); err == nil && c.checkImport != nil {
+			if err := c.checkImport(spec.path); err != nil {
+				return err
 			}
 		}
-		walk := func(expr ast.Expr) {
-			walkType(expr, func(ident *ast.Ident) {
-				if !parameters[ident.Name] {
-					visit(ident.Name)
-				}
-			}, func(qualifier *ast.Ident) {
-				unclear = cmp.Or(unclear, imports.add(decl.file, qualifier.Name))
-			})
+		if err := c.imports.add(d.file, name); err != nil {
+			return err
 		}
-		walkFieldTypes(decl.spec.TypeParams, walk)
-		walk(decl.spec.Type)
 	}
-	visit(name)
-	return mentioned, unclear
+	for _, name := range selected {
+		if err := c.lost[name]; err != nil {
+			return err
+		}
+	}
+	for _, name := range declared {
+		if err := c.add(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// try adds the declaration of name and everything that it uses, or nothing.
+func (c *contractCopy) try(name string) error {
+	before := c.clone()
+	err := c.add(name)
+	if err != nil {
+		*c = *before
+	}
+	return err
+}
+
+// clone returns a copy of c that adding to c doesn't change, apart from lost.
+func (c *contractCopy) clone() *contractCopy {
+	clone := *c
+	clone.copied, clone.imports = maps.Clone(c.copied), maps.Clone(c.imports)
+	return &clone
+}
+
+// declText returns the source of decl with its doc comment.
+func (f *projectFile) declText(decl ast.Decl) string {
+	var doc *ast.CommentGroup
+	switch decl := decl.(type) {
+	case *ast.FuncDecl:
+		doc = decl.Doc
+	case *ast.GenDecl:
+		doc = decl.Doc
+	}
+	if doc != nil {
+		return f.text(doc.Pos(), decl.End())
+	}
+	return f.text(decl.Pos(), decl.End())
 }
 
 // specText returns the source of spec, which decl declares, as a declaration
@@ -169,24 +252,7 @@ func isSentinelError(file *projectFile, spec *ast.ValueSpec) bool {
 			return false
 		}
 		call, ok := spec.Values[i].(*ast.CallExpr)
-		if !ok {
-			return false
-		}
-		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return false
-		}
-		qualifier, ok := selector.X.(*ast.Ident)
-		if !ok {
-			return false
-		}
-		imported, err := file.importFor(qualifier.Name)
-		if err != nil {
-			return false
-		}
-		newError := imported.path == "errors" && selector.Sel.Name == "New"
-		wrappedError := imported.path == "fmt" && selector.Sel.Name == "Errorf"
-		if !newError && !wrappedError {
+		if !ok || !file.refersTo(call.Fun, "errors", "New") && !file.refersTo(call.Fun, "fmt", "Errorf") {
 			return false
 		}
 	}
@@ -200,9 +266,21 @@ type serviceMethod struct {
 	file *projectFile
 }
 
+// serviceMethod returns the method of the module's Service called name, if it
+// has one that fw can read.
+func (m *moduleSource) serviceMethod(name string) (method serviceMethod, ok bool) {
+	methods, _ := m.serviceMethods()
+	i := slices.IndexFunc(methods, func(method serviceMethod) bool { return method.name == name })
+	if i < 0 {
+		return serviceMethod{}, false
+	}
+	return methods[i], true
+}
+
 // serviceMethods returns the methods of the module's Service and of the
 // interfaces it embeds, apart from fw.Service's, which the client always
-// implements.
+// implements. With an error, for an interface it can't read, it returns the
+// methods before that one.
 func (m *moduleSource) serviceMethods() ([]serviceMethod, error) {
 	var methods []serviceMethod
 	seen := map[string]bool{"Name": true, "Health": true, "Close": true}
@@ -214,7 +292,7 @@ func (m *moduleSource) serviceMethods() ([]serviceMethod, error) {
 		}
 		visited[name] = true
 		decl := m.types[name]
-		iface, ok := decl.spec.Type.(*ast.InterfaceType)
+		iface, ok := m.interfaceNamed(name)
 		if !ok || decl.spec.TypeParams != nil {
 			return fmt.Errorf("its Service embeds %s, which isn't an interface fw can read", name)
 		}
@@ -237,81 +315,76 @@ func (m *moduleSource) serviceMethods() ([]serviceMethod, error) {
 					continue
 				}
 			case *ast.SelectorExpr:
-				if qualifier, ok := embedded.X.(*ast.Ident); ok && embedded.Sel.Name == "Service" {
-					if imported, err := decl.file.importFor(qualifier.Name); err == nil && imported.path == fwImportPath {
-						continue
-					}
+				if decl.file.refersTo(embedded, fwImportPath, "Service") {
+					continue
 				}
 			}
 			return fmt.Errorf("its Service embeds %s, whose methods fw can't read", decl.file.text(field.Type.Pos(), field.Type.End()))
 		}
 		return nil
 	}
-	if err := collect("Service"); err != nil {
-		return nil, err
-	}
-	return methods, nil
+	return methods, collect("Service")
 }
 
-// walkType calls name for each identifier in the type expression expr that
-// could name a type, and qualifier for each package name it uses.
-func walkType(expr ast.Expr, name, qualifier func(*ast.Ident)) {
-	walk := func(expr ast.Expr) { walkType(expr, name, qualifier) }
-	switch expr := expr.(type) {
-	case *ast.Ident:
-		name(expr)
-	case *ast.SelectorExpr:
-		if x, ok := expr.X.(*ast.Ident); ok {
-			qualifier(x)
+// fieldTypes returns the type of each parameter or result in fields.
+func fieldTypes(fields *ast.FieldList) []ast.Expr {
+	var types []ast.Expr
+	if fields != nil {
+		for _, field := range fields.List {
+			for range max(len(field.Names), 1) {
+				types = append(types, field.Type)
+			}
 		}
-	case *ast.StarExpr:
-		walk(expr.X)
-	case *ast.ParenExpr:
-		walk(expr.X)
-	case *ast.Ellipsis:
-		walk(expr.Elt)
-	case *ast.ArrayType:
-		if expr.Len != nil {
-			walk(expr.Len)
-		}
-		walk(expr.Elt)
-	case *ast.MapType:
-		walk(expr.Key)
-		walk(expr.Value)
-	case *ast.ChanType:
-		walk(expr.Value)
-	case *ast.FuncType:
-		walkFieldTypes(expr.TypeParams, walk)
-		walkFieldTypes(expr.Params, walk)
-		walkFieldTypes(expr.Results, walk)
-	case *ast.StructType:
-		walkFieldTypes(expr.Fields, walk)
-	case *ast.InterfaceType:
-		walkFieldTypes(expr.Methods, walk)
-	case *ast.IndexExpr:
-		walk(expr.X)
-		walk(expr.Index)
-	case *ast.IndexListExpr:
-		walk(expr.X)
-		for _, index := range expr.Indices {
-			walk(index)
-		}
-	case *ast.UnaryExpr: // ~T in a constraint
-		walk(expr.X)
-	case *ast.BinaryExpr: // A | B in a constraint, or an array length
-		walk(expr.X)
-		walk(expr.Y)
 	}
+	return types
 }
 
-// walkFieldTypes calls walk for the type of each field in fields.
-func walkFieldTypes(fields *ast.FieldList, walk func(ast.Expr)) {
-	if fields == nil {
-		return
+// uses returns the names that node, in file, uses: those that the module's
+// package declares, those of imports, and those that select a method or field.
+// It leaves out local names, and what it uses of an import.
+func (m *moduleSource) uses(file *projectFile, node ast.Node) (declared, imported, selected []string) {
+	isDeclared := func(ident *ast.Ident) bool {
+		// The parser resolves names within a file: one from another file has no
+		// object, and a local one has an object that isn't the file's.
+		_, ok := m.decls[ident.Name]
+		return ok && (ident.Obj == nil || ident.Obj == file.syntax.Scope.Lookup(ident.Name))
 	}
-	for _, field := range fields.List {
-		walk(field.Type)
+	var visit func(node ast.Node) bool
+	visit = func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncDecl:
+			// The name of a method isn't one of the package's.
+			if node.Recv != nil {
+				ast.Inspect(node.Recv, visit)
+			}
+			ast.Inspect(node.Type, visit)
+			if node.Body != nil {
+				ast.Inspect(node.Body, visit)
+			}
+			return false
+		case *ast.SelectorExpr:
+			if x, ok := node.X.(*ast.Ident); ok && x.Obj == nil && !isDeclared(x) {
+				imported = append(imported, x.Name)
+			} else {
+				selected = append(selected, node.Sel.Name)
+				ast.Inspect(node.X, visit)
+			}
+			return false
+		case *ast.KeyValueExpr:
+			// In a struct, a key named like a type is a field.
+			if key, ok := node.Key.(*ast.Ident); ok && m.types[key.Name].spec != nil {
+				ast.Inspect(node.Value, visit)
+				return false
+			}
+		case *ast.Ident:
+			if isDeclared(node) {
+				declared = append(declared, node.Name)
+			}
+		}
+		return true
 	}
+	ast.Inspect(node, visit)
+	return declared, imported, selected
 }
 
 // importSet holds the imports of a generated file, by the name the file
@@ -338,30 +411,6 @@ func (s importSet) add(file *projectFile, name string) error {
 	}
 	s[name] = imported
 	return nil
-}
-
-// addQualifiers adds the imports that the type expr, from file, uses.
-func (s importSet) addQualifiers(file *projectFile, expr ast.Expr) error {
-	var unclear error
-	walkType(expr, func(*ast.Ident) {}, func(qualifier *ast.Ident) {
-		unclear = cmp.Or(unclear, s.add(file, qualifier.Name))
-	})
-	return unclear
-}
-
-// addSelectors adds the imports that values, from file, use.
-func (s importSet) addSelectors(file *projectFile, values []ast.Expr) {
-	for _, value := range values {
-		ast.Inspect(value, func(node ast.Node) bool {
-			if selector, ok := node.(*ast.SelectorExpr); ok {
-				if qualifier, ok := selector.X.(*ast.Ident); ok {
-					// A selector on a variable needs no import.
-					_ = s.add(file, qualifier.Name)
-				}
-			}
-			return true
-		})
-	}
 }
 
 // declaration renders the set as an import declaration, with the standard
@@ -421,4 +470,19 @@ func (f *projectFile) importFor(name string) (importSpec, error) {
 		return guesses[0], nil
 	}
 	return importSpec{}, fmt.Errorf("%s uses %s, but fw can't tell which import that is", filepath.Base(f.path), name)
+}
+
+// refersTo reports whether expr is a name of the package at importPath, such
+// as errors.New.
+func (f *projectFile) refersTo(expr ast.Expr, importPath, name string) bool {
+	selector, ok := expr.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != name {
+		return false
+	}
+	qualifier, ok := selector.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	imported, err := f.importFor(qualifier.Name)
+	return err == nil && imported.path == importPath
 }

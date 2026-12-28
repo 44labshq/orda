@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -13,23 +14,23 @@ import (
 
 var errHookFailed = errors.New("hook failed")
 
-// hookFailure makes one hook, such as "module Init", fail by returning
-// errHookFailed or by panicking.
+// hookFailure makes one hook, such as "module Init", fail in the way of how.
 type hookFailure struct {
-	hook  string
-	panic bool
+	hook string
+	how  func() error
 	// trigger makes a failing Run hook fail once the app is running.
 	trigger chan struct{}
 }
+
+func returnError() error   { return errHookFailed }
+func panicWithBoom() error { panic("boom") }
+func exitGoroutine() error { runtime.Goexit(); return nil }
 
 func (f *hookFailure) fail(hook string) error {
 	if f.hook != hook {
 		return nil
 	}
-	if f.panic {
-		panic("boom")
-	}
-	return errHookFailed
+	return f.how()
 }
 
 func (f *hookFailure) run(ctx context.Context, hook string) error {
@@ -53,10 +54,10 @@ type hookScenario struct {
 
 // runHookScenario starts an app with a module, application services, a
 // finalizer and a transport, makes hook fail, and returns what happened.
-func runHookScenario(t *testing.T, hook string, panics bool) hookScenario {
+func runHookScenario(t *testing.T, hook string, how func() error) hookScenario {
 	t.Helper()
 	events := &eventRecorder{}
-	failure := &hookFailure{hook: hook, panic: panics, trigger: make(chan struct{})}
+	failure := &hookFailure{hook: hook, how: how, trigger: make(chan struct{})}
 	logger := &logRecorder{}
 	app := New(Config{
 		Logger: slog.New(logger),
@@ -123,7 +124,7 @@ func runHookScenario(t *testing.T, hook string, panics bool) hookScenario {
 	}
 }
 
-func TestHookPanicsAreHandledLikeErrors(t *testing.T) {
+func TestHooksThatPanicOrExitAreHandledLikeErrors(t *testing.T) {
 	hooks := []string{
 		"module Register", "module Init", "module Run", "module Stop", "module Close",
 		"service Run", "service Stop", "service Close",
@@ -132,11 +133,18 @@ func TestHookPanicsAreHandledLikeErrors(t *testing.T) {
 	}
 	for _, hook := range hooks {
 		t.Run(hook, func(t *testing.T) {
-			failed := runHookScenario(t, hook, false)
-			panicked := runHookScenario(t, hook, true)
+			failed := runHookScenario(t, hook, returnError)
+			panicked := runHookScenario(t, hook, panicWithBoom)
+			exited := runHookScenario(t, hook, exitGoroutine)
 
 			if !errors.Is(failed.err, errHookFailed) {
 				t.Fatalf("returned error: Start() = %v, want %v", failed.err, errHookFailed)
+			}
+			if got := strings.ReplaceAll(fmt.Sprint(exited.err), "called runtime.Goexit", errHookFailed.Error()); got != failed.err.Error() {
+				t.Fatalf("runtime.Goexit: Start() = %q, want the same error as a returned error: %q", exited.err, failed.err)
+			}
+			if !slices.Equal(exited.events, failed.events) {
+				t.Fatalf("runtime.Goexit events = %v\nwant the same as a returned error: %v", exited.events, failed.events)
 			}
 			var panicErr *PanicError
 			if !errors.As(panicked.err, &panicErr) || panicErr.Value != "boom" || len(panicErr.Stack) == 0 {
@@ -155,7 +163,7 @@ func TestHookPanicsAreHandledLikeErrors(t *testing.T) {
 }
 
 func TestRunnerPanicClosesOtherComponents(t *testing.T) {
-	result := runHookScenario(t, "module Run", true)
+	result := runHookScenario(t, "module Run", panicWithBoom)
 	if errors.Is(result.err, ErrShutdownIncomplete) {
 		t.Fatalf("Start() = %v, want a completed shutdown", result.err)
 	}
@@ -171,6 +179,37 @@ func TestRunnerPanicClosesOtherComponents(t *testing.T) {
 		if !slices.Contains(result.events, event) {
 			t.Errorf("events = %v, missing %q", result.events, event)
 		}
+	}
+}
+
+type panickingModule struct{ Module }
+
+func (panickingModule) Imports() []ModuleName { panic("boom") }
+
+func TestPanicBeforeRegisterIsReturned(t *testing.T) {
+	recorder := &eventRecorder{}
+	logger := &logRecorder{}
+	app := New(Config{Logger: slog.New(logger)})
+	registerService(t, app, &fakeService{name: "postgres", recorder: recorder})
+	app.RegisterModules(panickingModule{&fakeModule{name: "user", recorder: recorder}})
+
+	err := app.Start(t.Context())
+	var panicErr *PanicError
+	if !errors.As(err, &panicErr) || err.Error() != "fw: panic: boom" {
+		t.Fatalf("Start() error = %v, want the panic", err)
+	}
+	if events := recorder.snapshot(); !slices.Equal(events, []string{"close service postgres"}) {
+		t.Errorf("events = %v, want only the service closed", events)
+	}
+	if stopErr := app.Stop(t.Context()); stopErr != err {
+		t.Errorf("Stop() error = %v, want the original result %v", stopErr, err)
+	}
+	var logged bool
+	for _, entry := range logger.snapshot() {
+		logged = logged || entry.msg == "recovered panic" && strings.Contains(fmt.Sprint(entry.attrs["stack"]), "panickingModule.Imports")
+	}
+	if !logged {
+		t.Error("the stack of the panic wasn't logged")
 	}
 }
 

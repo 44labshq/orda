@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// stopGrace is how long a hook may take to return after its time to stop is up.
+const stopGrace = time.Second
+
 var errStopRequested = errors.New("fw: stop requested")
 
 // ErrShutdownIncomplete means fw could not confirm that all work stopped.
@@ -48,25 +51,23 @@ func (a *App) Start(ctx context.Context) error {
 		return err
 	}
 
-	if err := a.setup(); err != nil {
+	if err := a.call("phase", "setup", "Name and Imports", a.setup); err != nil {
+		err = fmt.Errorf("fw: %w", err)
 		return a.shutdownStartup(shutdownTrigger{cause: err}, err, nil)
 	}
 	if trigger, ok := a.pendingShutdown(ctx); ok {
 		return a.shutdownStartup(trigger, nil, nil)
 	}
 
-	if err := a.registerModules(); err != nil {
-		return a.shutdownStartup(shutdownTrigger{cause: err}, err, nil)
+	if err := a.registerModules(runtimeCtx); err != nil {
+		return a.endStartup(ctx, runtimeCtx, err, nil)
 	}
 	if trigger, ok := a.pendingShutdown(ctx); ok {
 		return a.shutdownStartup(trigger, nil, nil)
 	}
 
 	if err := a.initModules(runtimeCtx); err != nil {
-		if trigger, ok := a.pendingShutdown(ctx); ok && cancellationError(runtimeCtx, err) {
-			return a.shutdownStartup(trigger, nil, nil)
-		}
-		return a.shutdownStartup(shutdownTrigger{cause: err}, err, nil)
+		return a.endStartup(ctx, runtimeCtx, err, nil)
 	}
 	if trigger, ok := a.pendingShutdown(ctx); ok {
 		return a.shutdownStartup(trigger, nil, nil)
@@ -74,7 +75,7 @@ func (a *App) Start(ctx context.Context) error {
 
 	transports, err := a.prepareTransports(runtimeCtx)
 	if err != nil {
-		return a.shutdownStartup(shutdownTrigger{cause: err}, err, transports)
+		return a.endStartup(ctx, runtimeCtx, err, transports)
 	}
 	if trigger, ok := a.pendingShutdown(ctx); ok {
 		return a.shutdownStartup(trigger, nil, transports)
@@ -90,15 +91,21 @@ func (a *App) Start(ctx context.Context) error {
 }
 
 // Stop requests graceful shutdown and waits for the Start call to finish it.
-// It is safe to call concurrently and repeatedly. The first Stop context sets
-// the shutdown deadline; later callers only control how long they wait. When
-// terminal Finalizers are registered, their configured reserve remains inside
-// that deadline rather than extending it.
+// It is safe to call concurrently and repeatedly. A deadline of the first Stop
+// context also limits the shutdown. Cancelling that context doesn't break the
+// shutdown off: like the contexts of later callers, it only controls how long
+// its caller waits. When terminal Finalizers are registered, their configured
+// reserve remains inside that deadline rather than extending it.
 // If stopping fails or a runner remains active, shutdown aborts without closing
 // remaining resources. Subsequent Stop calls return the same shutdown result;
 // they do not retry cleanup. Callbacks must honor their contexts.
 // When Stop observes completed shutdown, it returns the same result as Start.
 // Report that shared result from one caller, not both.
+//
+// Shutdown waits for hooks, runners and requests to end, so one that calls Stop
+// itself must not wait for it. A Runner that has done its work can end the
+// application with return app.Stop(ctx), because shutdown cancels its ctx.
+// Elsewhere, use go app.Stop(context.Background()).
 func (a *App) Stop(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("fw: stop context is nil")
@@ -117,7 +124,7 @@ func (a *App) Stop(ctx context.Context) error {
 	}
 }
 
-// requestStop makes the Start call shut down with ctx as its deadline, unless
+// requestStop makes the Start call shut down within the deadline of ctx, unless
 // it's already shutting down.
 func (a *App) requestStop(ctx context.Context) error {
 	a.lifecycleMu.Lock()
@@ -197,12 +204,27 @@ func (a *App) waitForShutdown(parent context.Context, failures <-chan error) shu
 	return trigger
 }
 
+// endStartup shuts down after Register, Init or Prepare returned err. A hook
+// that only reports that a shutdown interrupted it hasn't failed.
+func (a *App) endStartup(parent, runtimeCtx context.Context, err error, transports []Transport) error {
+	trigger, ok := a.pendingShutdown(parent)
+	if !ok {
+		trigger.cause = err
+	} else if cancellationError(runtimeCtx, err) && !errors.Is(err, errHookRunning) {
+		err = nil
+	}
+	return a.shutdownStartup(trigger, err, transports)
+}
+
 // shutdownStartup ends a startup that failed or was interrupted. Runners have
 // not started yet. Prepared transports and modules whose Init was attempted
 // still get a chance to release partial startup work.
 func (a *App) shutdownStartup(trigger shutdownTrigger, startupErr error, transports []Transport) error {
 	ctx, workCtx, cancel := a.beginShutdown(trigger)
 	defer cancel()
+	if errors.Is(startupErr, errHookRunning) {
+		return a.abortShutdown(startupErr)
+	}
 
 	err := a.stopTransports(workCtx, transports)
 	if err == nil {
@@ -250,11 +272,16 @@ func (a *App) beginShutdown(trigger shutdownTrigger) (ctx, workCtx context.Conte
 	a.health.close()
 	a.runtimeCancel(trigger.cause)
 
-	parent := trigger.shutdownContext
+	parent, limit := trigger.shutdownContext, a.shutdownTimeout
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancelAll := context.WithTimeout(parent, a.shutdownTimeout)
+	if deadline, ok := parent.Deadline(); ok {
+		limit = min(limit, time.Until(deadline))
+	}
+	// Cancelling parent doesn't count: it can be the context of a Runner that
+	// called Stop, which this shutdown has just cancelled.
+	ctx, cancelAll := context.WithTimeout(context.WithoutCancel(parent), limit)
 	if !slices.ContainsFunc(a.applicationServices, applicationService.finalizes) {
 		return ctx, ctx, cancelAll
 	}
@@ -278,7 +305,10 @@ func cancellationError(ctx context.Context, err error) bool {
 
 // finish closes everything once all work has stopped.
 func (a *App) finish(ctx context.Context, err error) error {
-	err = errors.Join(err, a.closeResources())
+	err = errors.Join(err, a.closeResources(ctx))
+	if errors.Is(err, errHookRunning) {
+		return a.abortShutdown(err)
+	}
 	a.transition(appStateClosed)
 
 	if a.finalizationTimeout > 0 { // setup refuses a negative one, but shutdown still runs
@@ -307,7 +337,7 @@ func (a *App) stopModules(ctx context.Context, runners map[ModuleName]<-chan str
 		name := module.Name()
 		if stopper, ok := module.(Stopper); ok {
 			a.logger.Info("stopping module", "module", name)
-			if err := a.call("module", string(name), "Stop", func() error { return stopper.Stop(ctx) }); err != nil {
+			if err := a.callWithin(ctx, stopGrace, "module", string(name), "Stop", stopper.Stop); err != nil {
 				return fmt.Errorf("fw: stop module %q: %w", name, err)
 			}
 		}
@@ -323,7 +353,7 @@ func (a *App) stopApplicationServices(ctx context.Context, runners map[string]<-
 		name := service.Name()
 		if stopper, ok := service.Service.(Stopper); ok && !service.finalizes() {
 			a.logger.Info("stopping service", "service", name)
-			if err := a.call("service", name, "Stop", func() error { return stopper.Stop(ctx) }); err != nil {
+			if err := a.callWithin(ctx, stopGrace, "service", name, "Stop", stopper.Stop); err != nil {
 				return fmt.Errorf("fw: stop application service %q: %w", name, err)
 			}
 		}
@@ -363,7 +393,8 @@ func (a *App) prepareTransports(ctx context.Context) ([]Transport, error) {
 	for i, transport := range a.transports {
 		name := transport.Name()
 		a.logger.Info("preparing transport", "transport", name)
-		if err := a.call("transport", name, "Prepare", func() error { return transport.Prepare(ctx, deps) }); err != nil {
+		prepare := func(ctx context.Context) error { return transport.Prepare(ctx, deps) }
+		if err := a.callWithin(ctx, a.shutdownTimeout, "transport", name, "Prepare", prepare); err != nil {
 			return a.transports[:i], fmt.Errorf("fw: prepare transport %q: %w", name, err)
 		}
 	}
@@ -460,7 +491,7 @@ func (a *App) stopTransports(ctx context.Context, transports []Transport) error 
 		stops.Go(func() {
 			name := transport.Name()
 			a.logger.Info("stopping transport", "transport", name)
-			if err := a.call("transport", name, "Stop", func() error { return transport.Stop(ctx) }); err != nil {
+			if err := a.callWithin(ctx, stopGrace, "transport", name, "Stop", transport.Stop); err != nil {
 				errs[i] = fmt.Errorf("fw: stop transport %q: %w", name, err)
 			}
 		})

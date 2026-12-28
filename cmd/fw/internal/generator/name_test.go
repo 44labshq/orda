@@ -114,6 +114,22 @@ type Service interface {
 			want:   names{Package: "httpclient", Dir: "httpclient", Pascal: "HTTPClient", Kebab: "http-client", Camel: "httpClient"},
 		},
 		{
+			name: "a Create that takes something else",
+			files: map[string]string{"user/user.go": `package user
+
+import "context"
+
+type Service interface {
+	Create(ctx context.Context, input CreateInput) (string, error)
+	Reader
+}
+
+type Reader interface{ GetByID(ctx context.Context, id string) (*User, error) }
+`},
+			inputs: []string{"user"},
+			want:   names{Package: "user", Dir: "user", Pascal: "User", Kebab: "user", Camel: "user"},
+		},
+		{
 			name:   "no entity to create",
 			files:  map[string]string{"tag/tag.go": "package tag\n\ntype Service interface{ Create(label string) error }\n"},
 			inputs: []string{"tag"},
@@ -217,6 +233,25 @@ func TestTypeWords(t *testing.T) {
 	} {
 		if got := strings.Join(typeWords(name), "-"); got != want {
 			t.Errorf("typeWords(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// protoc-gen-go wrote the names on the right for messages called like those on
+// the left.
+func TestPBName(t *testing.T) {
+	for pascal, want := range map[string]string{
+		"User":       "User",
+		"S3":         "S3",
+		"OAuth2App":  "OAuth2App",
+		"B2b":        "B2B",
+		"K8sCluster": "K8SCluster",
+		"I18n":       "I18N",
+		"A1b2c3":     "A1B2C3",
+		"Mp3file":    "Mp3File",
+	} {
+		if got := (names{Pascal: pascal}).PBName(); got != want {
+			t.Errorf("PBName() of %s = %s, want %s", pascal, got, want)
 		}
 	}
 }

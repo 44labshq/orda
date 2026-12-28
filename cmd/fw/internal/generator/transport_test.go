@@ -56,6 +56,34 @@ func TestAddTransportAddsHTTPToAModuleWithoutOne(t *testing.T) {
 	}
 }
 
+// TestModuleWithFilesThatGoLeavesOut has files that repeat a name for each
+// platform, and a script that Go builds only when asked to.
+func TestModuleWithFilesThatGoLeavesOut(t *testing.T) {
+	startProject(t)
+	addModule(t, "user", ModuleConfig{Transport: ModuleTransportNone})
+	files := map[string]string{
+		"a_script.go":     "//go:build ignore\n\npackage main\n\nfunc main() {}\n",
+		"user_darwin.go":  "package user\n\nconst platform = \"macOS\"\n",
+		"user_linux.go":   "package user\n\nconst platform = \"Linux\"\n",
+		"user_windows.go": "package user\n\nconst platform = \"Windows\"\n",
+	}
+	for name, content := range files {
+		writeFixture(t, filepath.Join("internal", "modules", "user", name), content)
+	}
+	if err := AddTransport(io.Discard, "user", "example.com/app", ModuleConfig{Transport: ModuleTransportHTTP, Router: routerChi}); err != nil {
+		t.Errorf("AddTransport() error = %v", err)
+	}
+	if err := DecoupleModule(io.Discard, "user", "example.com/app", DecoupleConfig{ModulePath: "example.com/user-service", Output: "output", Port: ":8081", Transport: "http", Router: routerChi}); err != nil {
+		t.Fatalf("DecoupleModule() error = %v", err)
+	}
+	for name, content := range files {
+		copied, err := os.ReadFile(filepath.Join("output", "internal", "modules", "user", name))
+		if err != nil || string(copied) != content {
+			t.Errorf("%s = %q (error %v), want %q", name, copied, err, content)
+		}
+	}
+}
+
 func TestAddTransportAddsGRPCToAnHTTPModule(t *testing.T) {
 	if err := checkProtoTools(); err != nil {
 		t.Skip(err)
@@ -173,6 +201,72 @@ func (m *Module) Init(context.Context, *fw.Deps) error { return nil }
 				filepath.Join("internal", "modules", "user", "user_module.go") + ", which the new file calls",
 		},
 		{
+			name:      "another Create",
+			transport: ModuleTransportHTTP,
+			setup: func(t *testing.T) {
+				writeFixture(t, filepath.Join("internal", "modules", "user", "user_module.go"), moduleWithContract(
+					"type Service interface {\n\tCreate(ctx context.Context, input CreateInput) (*User, error)\n\tReader\n}\n\n"+
+						"type CreateInput struct{}\n\ntype Reader interface {\n\tGetByID(context.Context, string) (*User, error)\n}\n"))
+			},
+			want: `module "user" has another Create than the new file calls: it's func(context.Context, CreateInput) (*User, error) in ` +
+				filepath.Join("internal", "modules", "user", "user_module.go") + ", not func(context.Context, *User) error. Write this transport by hand",
+		},
+		{
+			name:      "another GetByID",
+			transport: ModuleTransportHTTP,
+			setup: func(t *testing.T) {
+				writeFixture(t, filepath.Join("internal", "modules", "user", "user_module.go"), moduleWithContract(
+					"type Service interface {\n\tCreate(ctx context.Context, entity *User) error\n"+
+						"\tGetByID(ctx context.Context, tenant, id string) (*User, error)\n}\n"))
+			},
+			want: `module "user" has another GetByID than the new file calls: it's func(context.Context, string, string) (*User, error)`,
+		},
+		{
+			name:      "an ID that isn't a string",
+			transport: ModuleTransportGRPC,
+			setup: func(t *testing.T) {
+				generateModule(ModuleTransportNone)(t)
+				writeFixture(t, filepath.Join("internal", "modules", "user", "user_model.go"), "package user\n\ntype User struct{ ID int64 }\n")
+			},
+			want: `module "user" has no string field ID in User in ` + filepath.Join("internal", "modules", "user", "user_model.go"),
+		},
+		{
+			name:      "an ID that isn't a string in a type it embeds",
+			transport: ModuleTransportGRPC,
+			setup: func(t *testing.T) {
+				generateModule(ModuleTransportNone)(t)
+				writeFixture(t, filepath.Join("internal", "modules", "user", "user_model.go"),
+					"package user\n\ntype User struct{ *Record }\n\ntype Record struct{ ID int64 }\n")
+			},
+			want: `module "user" has no string field ID in User in ` + filepath.Join("internal", "modules", "user", "user_model.go"),
+		},
+		{
+			name:      "another logger",
+			transport: ModuleTransportHTTP,
+			setup: func(t *testing.T) {
+				generateModule(ModuleTransportNone)(t)
+				path := filepath.Join("internal", "modules", "user", "user_module.go")
+				content, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changes := strings.NewReplacer("log/slog", "log", "*slog.Logger", "*log.Logger", "deps.Logger", "log.Default()")
+				writeFixture(t, path, changes.Replace(string(content)))
+			},
+			want: `module "user" has another logger than the new file uses: it's *log.Logger in ` +
+				filepath.Join("internal", "modules", "user", "user_module.go") + ", not *slog.Logger. Write this transport by hand",
+		},
+		{
+			name:      "a type called ErrNotFound",
+			transport: ModuleTransportHTTP,
+			setup: func(t *testing.T) {
+				writeFixture(t, filepath.Join("internal", "modules", "user", "user_module.go"), moduleWithContract(
+					"type Service interface {\n\tCreate(ctx context.Context, entity *User) error\n"+
+						"\tGetByID(ctx context.Context, id string) (*User, error)\n}\n\ntype ErrNotFound struct{ ID string }\n"))
+			},
+			want: `module "user" has no variable ErrNotFound`,
+		},
+		{
 			name:      "no ErrNotFound",
 			transport: ModuleTransportGRPC,
 			setup: func(t *testing.T) {
@@ -180,7 +274,7 @@ func (m *Module) Init(context.Context, *fw.Deps) error { return nil }
 					"type Service interface {\n\tCreate(ctx context.Context, entity *User) error\n"+
 						"\tGetByID(ctx context.Context, id string) (*User, error)\n}\n"))
 			},
-			want: `module "user" declares no ErrNotFound, which the new file checks for: add var ErrNotFound = errors.New("user not found")`,
+			want: `module "user" has no variable ErrNotFound, which the new file checks for: add var ErrNotFound = errors.New("user not found")`,
 		},
 		{
 			name:      "a name the new file declares",

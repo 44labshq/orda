@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"os/signal"
 
 	"github.com/charlesonunze/fw/cmd/fw/internal/generator"
 
@@ -37,6 +38,13 @@ func silenceUsageAtRun(cmd *cobra.Command) {
 	for _, child := range cmd.Commands() {
 		silenceUsageAtRun(child)
 	}
+}
+
+// finishOnInterrupt makes a Ctrl-C stop the commands that fw runs, but not fw
+// itself, which then removes what it has written. signal.Ignore wouldn't do:
+// those commands would inherit it.
+func finishOnInterrupt() {
+	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
 }
 
 // projectModulePath returns the Go module path of the project in the current

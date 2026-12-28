@@ -42,8 +42,15 @@ func NewProto(w io.Writer, name, modPath string) error {
 // package orderitem.v1 goes in proto/orderitem/v1/orderitem.proto. It fails
 // if the module has a proto file, there or in proto/orderitem.proto, where
 // fw v0.5 put it, because a second one would generate the same Go code
-// again.
+// again. It also fails for a module in a directory named vendor, which fw
+// v0.5 allowed: to Go, the packages below that are copies of other modules'.
 func renderProto(data templateData) (*projectFile, error) {
+	if data.Dir == "vendor" {
+		return nil, fmt.Errorf(
+			"module %q can't have generated code in %s: Go has rules of its own for a directory named vendor, so give the module's directory another name first",
+			data.Kebab, filepath.Join(moduleDir(data.Dir), "pb"),
+		)
+	}
 	name := data.Package + ".proto"
 	path := filepath.Join("proto", data.Package, "v1", name)
 	if err := validateLocalDirectoryPath(filepath.Dir(path)); err != nil {
@@ -146,6 +153,9 @@ func readProtos() ([]*projectFile, error) {
 // goPackagePattern matches a proto file's go_package option, as
 // "<import path>" or "<import path>;<package name>".
 var goPackagePattern = regexp.MustCompile(`(?m)^\s*option\s+go_package\s*=\s*"([^";]*)(;[^"]*)?"\s*;`)
+
+// protoImportPattern matches an import in a proto file.
+var protoImportPattern = regexp.MustCompile(`(?m)^\s*import\s+(?:public\s+|weak\s+)?"([^"]+)"\s*;`)
 
 // goPackagePath returns the Go import path in a proto file's go_package
 // option, or "" if it has none.

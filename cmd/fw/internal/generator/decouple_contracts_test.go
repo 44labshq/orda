@@ -11,16 +11,26 @@ import (
 )
 
 func TestDecoupleGeneratesStandInsForDependencies(t *testing.T) {
-	for _, transport := range []string{"http", "grpc"} {
-		t.Run(transport, func(t *testing.T) {
-			startProject(t, "user", "order")
+	for _, tt := range []struct{ name, transport, userTransport string }{
+		{"http", "http", "http"},
+		{"grpc", "grpc", "grpc"},
+		{"grpc needs http", "grpc", "http"},
+		{"http needs grpc", "http", "grpc"},
+		{"grpc needs neither", "grpc", "none"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			startProject(t, "order")
+			addModule(t, "user", ModuleConfig{Transport: "none"})
+			if tt.userTransport != "none" {
+				writeFixture(t, "internal/modules/user/user_transport.go", "package user\n\nfunc (*Module) "+registerMethod(tt.userTransport)+"() {}\n")
+			}
 			writeFixture(t, "internal/modules/order/order_dependencies.go", `package order
 
 import "example.com/app/internal/modules/user"
 
 var users user.Service
 `)
-			if transport == "grpc" {
+			if tt.transport == "grpc" {
 				writeFixture(t, "internal/modules/order/order_grpc.go", `package order
 
 import "google.golang.org/grpc"
@@ -29,12 +39,12 @@ func (*Module) RegisterGRPC(*grpc.Server) {}
 `)
 			}
 			var summary bytes.Buffer
-			if err := DecoupleModule(&summary, "order", "example.com/app", DecoupleConfig{ModulePath: "example.com/order-service", Output: "output", Port: ":8081", Transport: transport, Router: routerChi}); err != nil {
+			if err := DecoupleModule(&summary, "order", "example.com/app", DecoupleConfig{ModulePath: "example.com/order-service", Output: "output", Port: ":8081", Transport: tt.transport, Router: routerChi}); err != nil {
 				t.Fatal(err)
 			}
 			address, credentials := `os.Getenv("USER_URL")`, "Timeout: 10 * time.Second"
-			if transport == "grpc" {
-				address, credentials = `os.Getenv("USER_ADDR")`, `credentials.NewClientTLSFromCert(nil, "")`
+			if tt.userTransport != "http" {
+				address, credentials = `os.Getenv("USER_ADDR")`, "insecure.NewCredentials()"
 			}
 			for path, wants := range map[string][]string{
 				"user_service.go": {
@@ -126,6 +136,9 @@ func TestDecoupleModulePreservesFiles(t *testing.T) {
 		"templates/welcome.html":  "<h1>Welcome</h1>\n",
 		"migrations/001_init.sql": "CREATE TABLE users (id text);\n",
 		"testdata/payload.bin":    "\x00\x01\xff",
+		"testdata/broken.go":      "Go ignores this file.\n",
+		"_old/user.go":            "And this one.\n",
+		".draft.go":               "This one too.\n",
 		"user_kept.go":            "package user\n\nvar  unformatted = 1\n",
 		"user_moved.go":           "package user\n\nimport _ \"example.com/app/internal/modules/user/pb\"\n",
 	}
