@@ -209,10 +209,8 @@ func signatureText(signature *ast.FuncType) string {
 
 // isLogger reports whether typ, in file, is the type of orda.Deps.Logger.
 func isLogger(file *projectFile, typ ast.Expr) bool {
-	if pointer, ok := typ.(*ast.StarExpr); ok {
-		return file.refersTo(pointer.X, "log/slog", "Logger")
-	}
-	return file.refersTo(typ, ordaImportPath, "Logger")
+	pointer, ok := typ.(*ast.StarExpr)
+	return ok && file.refersTo(pointer.X, "log/slog", "Logger")
 }
 
 // hasStringID reports whether the module's type called name is a struct with a

@@ -332,15 +332,14 @@ func moduleWithContract(service string) string {
 
 import (
 	"context"
-
-	"github.com/44labshq/orda"
+	"log/slog"
 )
 
 type User struct{ ID string }
 
 type Module struct {
 	service Service
-	logger  orda.Logger
+	logger  *slog.Logger
 }
 
 ` + service + `
