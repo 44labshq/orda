@@ -9,28 +9,25 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
-const (
-	newConsole = 0x10
-	newGroup   = syscall.CREATE_NEW_PROCESS_GROUP
-)
+const newConsole = 0x10
 
 var (
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	checkout = os.Getenv("GITHUB_WORKSPACE")
+	base     = os.Getenv("RUNNER_TEMP")
 	// The name of a home folder can have a space and an umlaut.
-	work = filepath.Join(os.Getenv("RUNNER_TEMP"), "Jörg Müller")
+	work = filepath.Join(base, "Jörg Müller")
 	orda = filepath.Join(work, "bin", "orda.exe")
 	logs int
 )
@@ -41,121 +38,118 @@ func main() {
 		return
 	}
 	must(os.MkdirAll(filepath.Join(work, "bin"), 0o755))
+	run(filepath.Join(checkout, "cmd", "orda"), nil, "go", "build", "-o", orda, ".")
+	protocPaths()
+
 	must(os.MkdirAll(filepath.Join(work, "Temp"), 0o755))
 	os.Setenv("TEMP", filepath.Join(work, "Temp"))
 	os.Setenv("TMP", filepath.Join(work, "Temp"))
 	os.Setenv("GOBIN", filepath.Join(work, "bin"))
 	os.Setenv("PATH", filepath.Join(work, "bin")+";"+os.Getenv("PATH"))
-
-	title("the machine")
-	run(work, "cmd", "/c", "ver")
-	fmt.Println("checkout:", checkout, " work:", work)
-	run(checkout, "git", "config", "core.autocrlf")
-	content, _ := os.ReadFile(filepath.Join(checkout, "go.mod"))
-	fmt.Println("the checkout has Windows line endings:", bytes.Contains(content, []byte("\r\n")))
-	run(filepath.Join(checkout, "cmd", "orda"), "go", "build", "-o", orda, ".")
-
-	title("orda dev without Air, then its advice")
-	must(os.MkdirAll(filepath.Join(work, "empty"), 0o755))
-	must(os.WriteFile(filepath.Join(work, "empty", "go.mod"), []byte("module example.com/empty\n"), 0o644))
-	advice, _ := run(filepath.Join(work, "empty"), orda, "dev")
-	if install := regexp.MustCompile(`go install (\S+)`).FindStringSubmatch(advice); install != nil {
-		run(work, "go", "install", install[1])
-	}
-
-	title("a project")
-	shop := filepath.Join(work, "shop")
-	run(work, orda, "new", "shop", "--module", "example.com/shop", "--local", checkout)
-	run(shop, orda, "gen", "module", "user")
-	run(shop, orda, "gen", "service", "mailer")
-	run(shop, "cmd", "/c", "type", "go.mod")
-	run(shop, "go", "vet", "./...")
-	run(shop, "go", "test", "./...")
-
-	title("orda dev, a change, and Ctrl-Break")
-	develop(shop, newGroup, "order", func(p *process) {
-		check(control("GenerateConsoleCtrlEvent", syscall.CTRL_BREAK_EVENT, uintptr(p.cmd.Process.Pid)))
-	})
-	title("orda dev in a window of its own, a change, and Ctrl-C")
-	develop(shop, newConsole, "invoice", func(p *process) { pressCtrlC(p) })
+	run(work, nil, "go", "install", "github.com/air-verse/air@v1.68.0")
 
 	title("Ctrl-C while orda new works")
-	for i, delay := range []time.Duration{100, 400, 1000, 2000, 3500} {
-		name := "half" + strconv.Itoa(i)
-		p := start(work, newConsole, orda, "new", name, "--module", "example.com/half", "--local", checkout)
-		time.Sleep(delay * time.Millisecond)
-		pressCtrlC(p)
+	for _, delay := range []int{30, 60, 100, 150, 200, 250, 300} {
+		name := "half" + strconv.Itoa(delay)
+		p := start(work, orda, "new", name, "--module", "example.com/half", "--local", checkout)
+		time.Sleep(time.Duration(delay) * time.Millisecond)
+		p.pressCtrlC()
 		p.wait(20 * time.Second)
 		_, err := os.Stat(filepath.Join(work, name))
-		fmt.Printf("after %v ms: the folder is left: %v\n", int(delay), err == nil)
+		fmt.Printf("== after %d ms: the folder is left: %v\n", delay, err == nil)
 	}
-	processes()
+
+	title("files in use while orda dev runs")
+	shop := filepath.Join(work, "shop")
+	run(work, nil, orda, "new", "shop", "--module", "example.com/shop", "--local", checkout)
+	dev := start(shop, orda, "dev")
+	generate(shop, 60, 1)
+	generate(shop, 10, 8)
+	fmt.Println("the last module answers:", answers("http://127.0.0.1:8080/w8n9/1", 90*time.Second))
+	dev.pressCtrlC()
+	dev.wait(50 * time.Second)
+	run(shop, nil, "go", "build", "./...")
 
 	title("gRPC, with Go's cache under the same home folder")
 	os.Setenv("GOCACHE", filepath.Join(work, "cache"))
-	run(shop, orda, "gen", "module", "chat", "--transport", "grpc")
-	run(shop, "go", "mod", "tidy")
-	run(shop, "go", "build", "./...")
-	run(shop, orda, "gen", "proto")
+	run(shop, nil, orda, "gen", "module", "chat", "--transport", "grpc")
+	run(shop, nil, "go", "mod", "tidy")
+	run(shop, nil, "go", "build", "./...")
+	run(shop, nil, orda, "gen", "proto")
 	title("Ctrl-C while orda gen works on gRPC")
-	for i, delay := range []time.Duration{100, 500, 1500} {
-		name := "talk" + strconv.Itoa(i)
-		p := start(shop, newConsole, orda, "gen", "module", name, "--transport", "grpc")
-		time.Sleep(delay * time.Millisecond)
-		pressCtrlC(p)
+	for _, delay := range []int{50, 100, 200, 300, 400, 600, 800} {
+		name := "talk" + strconv.Itoa(delay)
+		p := start(shop, orda, "gen", "module", name, "--transport", "grpc")
+		time.Sleep(time.Duration(delay) * time.Millisecond)
+		p.pressCtrlC()
 		p.wait(20 * time.Second)
 		_, module := os.Stat(filepath.Join(shop, "internal", "modules", name))
 		_, proto := os.Stat(filepath.Join(shop, "proto", name))
 		list, _ := os.ReadFile(filepath.Join(shop, "internal", "modules", "modules.go"))
-		fmt.Printf("after %v ms: module left: %v, proto left: %v, listed: %v\n", int(delay), module == nil, proto == nil, bytes.Contains(list, []byte(name)))
-	}
-	processes()
-
-	title("orda dec")
-	run(shop, orda, "dec", "user", "--module", "example.com/user-service", "--local", checkout)
-	run(filepath.Join(shop, "microservices", "user"), "go", "mod", "tidy")
-	run(filepath.Join(shop, "microservices", "user"), "go", "build", "./...")
-
-	title("modules.go is open in a program that locks it")
-	path, _ := syscall.UTF16PtrFromString(filepath.Join(shop, "internal", "modules", "modules.go"))
-	lock, err := syscall.CreateFile(path, syscall.GENERIC_READ, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE, nil, syscall.OPEN_EXISTING, 0, 0)
-	check(err)
-	run(shop, orda, "gen", "module", "locked")
-	check(syscall.CloseHandle(lock))
-	entries, _ := os.ReadDir(filepath.Join(shop, "internal", "modules"))
-	for _, entry := range entries {
-		fmt.Println("  left in internal/modules:", entry.Name())
+		stages, _ := filepath.Glob(filepath.Join(shop, ".orda-*"))
+		fmt.Printf("== after %d ms: module left: %v, proto left: %v, listed: %v, stages left: %v\n",
+			delay, module == nil, proto == nil, bytes.Contains(list, []byte(name)), stages)
 	}
 }
 
-// develop runs orda dev, adds a module while the app runs, and stops it all.
-func develop(shop string, flags uint32, module string, stop func(*process)) {
-	p := start(shop, flags, orda, "dev")
-	begin := time.Now()
-	if !answers("http://127.0.0.1:8080/health/live", "", 60*time.Second) {
-		fmt.Println("!! the app doesn't answer")
+// protocPaths tries which paths protoc takes from its command line and from
+// PATH.
+func protocPaths() {
+	title("which paths protoc takes")
+	run(base, nil, "protoc", "--version")
+	run(base, nil, "cmd", "/c", "chcp")
+	plain := filepath.Join(base, "plain")
+	project := filepath.Join(base, "protos")
+	must(os.MkdirAll(plain, 0o755))
+	must(os.MkdirAll(project, 0o755))
+	must(os.WriteFile(filepath.Join(project, "x.proto"), []byte("syntax = \"proto3\";\npackage x;\noption go_package = \"example.com/x\";\nmessage X {}\n"), 0o644))
+	run(base, []string{"GOBIN=" + plain}, "go", "install", "google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12")
+	plugin, err := os.ReadFile(filepath.Join(plain, "protoc-gen-go.exe"))
+	must(err)
+	for _, name := range []string{"plain", "with space", "Jörg", "Łukasz"} {
+		dir := filepath.Join(base, name)
+		must(os.MkdirAll(filepath.Join(dir, "out"), 0o755))
+		must(os.WriteFile(filepath.Join(dir, "protoc-gen-go.exe"), plugin, 0o755))
+		title(name + ": --plugin, then PATH, then --go_out")
+		run(project, nil, "protoc", "--plugin=protoc-gen-go="+filepath.Join(dir, "protoc-gen-go.exe"), "--go_out=.", "-I", ".", "x.proto")
+		run(project, []string{"PATH=" + dir + ";" + os.Getenv("PATH")}, "protoc", "--go_out=.", "-I", ".", "x.proto")
+		run(project, []string{"PATH=" + plain + ";" + os.Getenv("PATH")}, "protoc", "--go_out="+filepath.Join(dir, "out"), "-I", ".", "x.proto")
 	}
-	fmt.Println("first answer after", time.Since(begin).Round(time.Millisecond))
-	_, before := get("http://127.0.0.1:8080/" + module + "/1")
-	run(shop, orda, "gen", "module", module)
-	begin = time.Now()
-	if !answers("http://127.0.0.1:8080/"+module+"/1", before, 60*time.Second) {
-		fmt.Println("!! the app doesn't take the change")
+}
+
+// generate makes modules in rounds of as many commands at the same time, and
+// counts the ones that orda couldn't finish.
+func generate(shop string, rounds, commands int) {
+	var mutex sync.Mutex
+	var slowest time.Duration
+	problems := 0
+	for round := range rounds {
+		var group sync.WaitGroup
+		for command := range commands {
+			group.Go(func() {
+				name := fmt.Sprintf("w%dn%d", commands-command, round)
+				cmd := exec.Command(orda, "gen", "module", name)
+				cmd.Dir = shop
+				begin := time.Now()
+				output, err := cmd.CombinedOutput()
+				mutex.Lock()
+				defer mutex.Unlock()
+				slowest = max(slowest, time.Since(begin))
+				if err != nil || bytes.Contains(output, []byte("couldn't")) {
+					if problems++; problems <= 4 {
+						fmt.Printf("!! %s: %v\n%s", name, err, indent(output))
+					}
+				}
+			})
+		}
+		group.Wait()
 	}
-	fmt.Println("the new module answers after", time.Since(begin).Round(time.Millisecond))
-	processes()
-	begin = time.Now()
-	stop(p)
-	p.wait(50 * time.Second)
-	fmt.Println("ended after", time.Since(begin).Round(time.Millisecond))
-	processes()
-	listener, err := net.Listen("tcp", "127.0.0.1:8080")
-	fmt.Println("the port is free:", err == nil, err)
-	if err == nil {
-		listener.Close()
-	}
-	left, _ := filepath.Glob(filepath.Join(shop, "tmp", "*"))
-	fmt.Println("left in tmp:", left)
+	list, err := os.ReadFile(filepath.Join(shop, "internal", "modules", "modules.go"))
+	check(err)
+	entries, err := os.ReadDir(filepath.Join(shop, "internal", "modules"))
+	check(err)
+	fmt.Printf("== %d rounds of %d: %d problems, the slowest took %v; modules listed: %d, entries in internal/modules: %d\n",
+		rounds, commands, problems, slowest.Round(time.Millisecond), bytes.Count(list, []byte(".New(),")), len(entries))
 }
 
 type process struct {
@@ -164,14 +158,15 @@ type process struct {
 	done chan error
 }
 
-func start(dir string, flags uint32, name string, args ...string) *process {
+// start runs a command in a console window of its own.
+func start(dir, name string, args ...string) *process {
 	logs++
 	log := filepath.Join(work, fmt.Sprintf("log%d.txt", logs))
 	file, err := os.Create(log)
 	must(err)
 	cmd := exec.Command(name, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, file, file
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags, HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: newConsole, HideWindow: true}
 	fmt.Printf("$ %s %s &\n", filepath.Base(name), strings.Join(args, " "))
 	must(cmd.Start())
 	p := &process{cmd, log, make(chan error, 1)}
@@ -182,25 +177,26 @@ func start(dir string, flags uint32, name string, args ...string) *process {
 	return p
 }
 
-// wait prints how the process ends and what it wrote.
+// wait prints how the process ends and the end of what it wrote.
 func (p *process) wait(limit time.Duration) {
 	select {
 	case err := <-p.done:
 		fmt.Println("ended:", err)
 	case <-time.After(limit):
 		fmt.Println("!! still running after", limit)
-		run(work, "taskkill", "/T", "/F", "/PID", strconv.Itoa(p.cmd.Process.Pid))
+		run(work, nil, "taskkill", "/T", "/F", "/PID", strconv.Itoa(p.cmd.Process.Pid))
 	}
 	output, _ := os.ReadFile(p.log)
-	fmt.Print(indent(output))
+	lines := strings.SplitAfter(indent(output), "\n")
+	fmt.Print(strings.Join(lines[max(0, len(lines)-9):], ""))
 }
 
-func pressCtrlC(p *process) {
+func (p *process) pressCtrlC() {
 	self, err := os.Executable()
 	must(err)
 	output, err := exec.Command(self, "press", strconv.Itoa(p.cmd.Process.Pid)).CombinedOutput()
 	if err != nil {
-		fmt.Printf("!! press: %v %s\n", err, output)
+		fmt.Printf("(no Ctrl-C: %s)\n", strings.TrimSpace(string(output)))
 	}
 }
 
@@ -209,9 +205,16 @@ func press(pid string) {
 	number, err := strconv.Atoi(pid)
 	must(err)
 	_ = control("FreeConsole")
-	must(control("AttachConsole", uintptr(number)))
-	must(control("SetConsoleCtrlHandler", 0, 1))
-	must(control("GenerateConsoleCtrlEvent", syscall.CTRL_C_EVENT, 0))
+	for _, err := range []error{
+		control("AttachConsole", uintptr(number)),
+		control("SetConsoleCtrlHandler", 0, 1),
+		control("GenerateConsoleCtrlEvent", syscall.CTRL_C_EVENT, 0),
+	} {
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+	}
 	time.Sleep(200 * time.Millisecond)
 }
 
@@ -222,48 +225,30 @@ func control(name string, args ...uintptr) error {
 	return nil
 }
 
-func run(dir, name string, args ...string) (string, error) {
+func run(dir string, env []string, name string, args ...string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
 	begin := time.Now()
 	output, err := cmd.CombinedOutput()
 	fmt.Printf("$ %s %s\n%s[%v, %v]\n", filepath.Base(name), strings.Join(args, " "), indent(output), err, time.Since(begin).Round(time.Millisecond))
-	return string(output), err
 }
 
-// answers waits until url gives a 200, or an answer other than before.
-func answers(url, before string, limit time.Duration) bool {
-	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		if status, body := get(url); status == http.StatusOK || status != 0 && before != "" && body != before {
+func answers(url string, limit time.Duration) bool {
+	client := http.Client{Timeout: 2 * time.Second}
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		response, err := client.Get(url)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if !bytes.Contains(body, []byte("404 page not found")) {
 			return true
 		}
 	}
 	return false
-}
-
-func get(url string) (int, string) {
-	client := http.Client{Timeout: 2 * time.Second}
-	response, err := client.Get(url)
-	if err != nil {
-		return 0, ""
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	return response.StatusCode, string(body)
-}
-
-// processes prints which of orda's processes run.
-func processes() {
-	output, _ := exec.Command("tasklist", "/FO", "CSV", "/NH").Output()
-	for _, line := range strings.Split(string(output), "\n") {
-		for _, name := range []string{"orda.exe", "air.exe", "main.exe", "go.exe", "protoc"} {
-			if strings.HasPrefix(line, `"`+name) {
-				fmt.Println("  running:", strings.TrimSpace(line))
-			}
-		}
-	}
 }
 
 func title(text string) { fmt.Printf("\n===== %s\n", text) }
