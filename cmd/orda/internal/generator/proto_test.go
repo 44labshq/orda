@@ -276,6 +276,38 @@ func TestProtoTemplateUsesModulePath(t *testing.T) {
 	}
 }
 
+// On Windows, protoc doesn't find a path with an umlaut that it reads from its
+// command line. Go's cache and the temporary files are below the home folder.
+func TestGRPCModuleBelowAFolderWithAnUmlaut(t *testing.T) {
+	if err := checkProtoTools(); err != nil {
+		t.Skip(err)
+	}
+	cache, err := exec.Command("go", "env", "GOCACHE").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(t.TempDir(), "Jörg Müller")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "cache")
+	if err := os.Symlink(strings.TrimSpace(string(cache)), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Setenv("GOCACHE", link)
+	t.Setenv("TMPDIR", home)
+	t.Setenv("TMP", home) // the same on Windows
+
+	startProject(t)
+	addModule(t, "user", ModuleConfig{Transport: ModuleTransportGRPC})
+	if _, err := os.Stat(filepath.Join("internal", "modules", "user", "pb", "user_grpc.pb.go")); err != nil {
+		t.Error(err)
+	}
+	if left, err := filepath.Glob(".orda-*"); err != nil || len(left) > 0 {
+		t.Errorf("left in the project: %q, %v", left, err)
+	}
+}
+
 func TestNewProtoGeneratesPrefixedFiles(t *testing.T) {
 	if err := checkProtoTools(); err != nil {
 		t.Skip(err)
