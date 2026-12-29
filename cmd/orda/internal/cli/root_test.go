@@ -332,6 +332,15 @@ func TestDecouplePromptsForTheModulePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := newRootCommand()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetArgs([]string{"dec", "user"})
+	if err := cmd.Execute(); err == nil {
+		t.Error("orda dec user succeeded without an answer")
+	}
+
+	cmd = newRootCommand()
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(io.Discard)
@@ -371,6 +380,7 @@ func TestCommandsCheckTheirInputBeforeTheyAsk(t *testing.T) {
 		{"dec user --router gin", "--router gin conflicts with .orda.json router chi"},
 		{"dec user --output internal", `output path "internal" already exists`},
 		{"dec order", `module "order" not found`},
+		{"dec order --module example.com/order", `module "order" not found`},
 	} {
 		cmd := newRootCommand()
 		var output bytes.Buffer
@@ -385,6 +395,30 @@ func TestCommandsCheckTheirInputBeforeTheyAsk(t *testing.T) {
 			t.Errorf("orda %s printed %q first", tt.args, output.String())
 		}
 	}
+}
+
+func TestGenReportsWhatGoesWrong(t *testing.T) {
+	t.Chdir(t.TempDir())
+	fails := func(args, want string) {
+		t.Helper()
+		if err := executeCLI(t, strings.Fields(args)...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("orda %s = %v, want %q", args, err, want)
+		}
+	}
+	for _, args := range []string{"gen module user", "gen service clock", "gen transport user --transport http", "gen proto user", "gen proto"} {
+		fails(args, "go.mod")
+	}
+
+	writeCLIFile(t, "go.mod", "module example.com/app\n\ngo 1.26.9\n")
+	writeCLIFile(t, ".orda.json", `{"router":"chi"}`)
+	if err := executeCLI(t, "gen", "service", "clock"); err != nil {
+		t.Fatal(err)
+	}
+	fails("gen service clock", filepath.Join("internal", "services", "clock")+" already exists")
+	fails("gen module clock", "clock already exists")
+	fails("gen transport user --transport http", `module "user" not found`)
+	fails("gen proto user", `module "user" not found`)
+	fails("gen proto", "no proto directory")
 }
 
 func TestUsageIsPrintedOnlyForUsageErrors(t *testing.T) {
