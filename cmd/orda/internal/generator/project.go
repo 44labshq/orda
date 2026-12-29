@@ -150,6 +150,9 @@ func addLocalReplacements(w io.Writer, projectDir, router, localOrdaPath string)
 	return nil
 }
 
+// relativeReplacementPath returns the path to target for a replace directive in
+// projectDir's go.mod. It's relative, so that both can move together, unless
+// they're on different drives of a Windows computer.
 func relativeReplacementPath(projectDir, target string) (string, error) {
 	absProjectDir, err := filepath.Abs(projectDir)
 	if err != nil {
@@ -161,7 +164,7 @@ func relativeReplacementPath(projectDir, target string) (string, error) {
 	}
 	relative, err := filepath.Rel(absProjectDir, absTarget)
 	if err != nil {
-		return "", err
+		return filepath.ToSlash(absTarget), nil
 	}
 	separator := string(filepath.Separator)
 	if relative != "." && relative != ".." &&

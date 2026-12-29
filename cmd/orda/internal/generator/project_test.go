@@ -201,14 +201,13 @@ func TestRelativeReplacementPath(t *testing.T) {
 	root := t.TempDir()
 	project := filepath.Join(root, "apps", "todo")
 
-	tests := []struct {
-		name   string
-		target string
-		want   string
-	}{
+	tests := []struct{ name, target, want string }{
 		{name: "sibling", target: filepath.Join(root, "apps", "orda"), want: "../orda"},
 		{name: "child", target: filepath.Join(project, "local", "orda"), want: "./local/orda"},
 		{name: "same directory", target: project, want: "."},
+	}
+	if runtime.GOOS == "windows" {
+		tests = append(tests, struct{ name, target, want string }{"another drive", `Z:\src\orda`, "Z:/src/orda"})
 	}
 
 	for _, tt := range tests {
