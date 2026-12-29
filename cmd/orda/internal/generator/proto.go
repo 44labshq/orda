@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -296,6 +297,9 @@ func protocPluginFlags(w io.Writer) ([]string, error) {
 	for _, tool := range []string{protocGenGo, protocGenGoGRPC} {
 		name := path.Base(tool)
 		cmd := exec.Command("go", "tool", "-n", name)
+		// protoc runs them here, also when GOOS and GOARCH ask for a build for
+		// another platform.
+		cmd.Env = append(cmd.Environ(), "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		output, err := cmd.Output()

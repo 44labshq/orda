@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -312,6 +313,9 @@ func TestProtocPluginsComeFromGoMod(t *testing.T) {
 		t.Skip("skipping go get in short mode")
 	}
 	t.Setenv("GOWORK", "off")
+	// The plugins run here, whatever the project is being built for.
+	t.Setenv("GOOS", "windows")
+	t.Setenv("GOARCH", "amd64")
 	t.Chdir(t.TempDir())
 	// A project that already builds with an older protobuf runtime.
 	writeFixture(t, "go.mod", "module example.com/app\n\ngo 1.26\n\nrequire google.golang.org/protobuf v1.36.11\n")
@@ -359,8 +363,8 @@ func TestProtocPluginsComeFromGoMod(t *testing.T) {
 		if !ok {
 			t.Fatalf("flag %q doesn't name %s", flags[i], name)
 		}
-		if info, err := os.Stat(plugin); err != nil || info.Mode()&0o111 == 0 {
-			t.Errorf("%s at %s isn't an executable file: %v", name, plugin, err)
+		if output, err := exec.Command(plugin, "--version").CombinedOutput(); err != nil {
+			t.Errorf("%s --version: %v\n%s", plugin, err, output)
 		}
 	}
 
