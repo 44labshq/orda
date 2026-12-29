@@ -28,30 +28,7 @@ jobs:
       - run: go run ./.github/windows
 
   repeat:
-    name: Repeat ${{ matrix.directory }} ${{ matrix.package }} (temporary)
-    runs-on: windows-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { directory: cmd/orda, package: ./internal/generator, times: 3 }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: ${{ matrix.directory }}/go.mod
-          cache: false
-
-      - if: matrix.package == './internal/generator'
-        run: choco install protoc --yes --no-progress
-
-      - working-directory: ${{ matrix.directory }}
-        run: go test -race -count=${{ matrix.times }} -timeout 20m ${{ matrix.package }}
-
-  skips:
-    name: Skipped on Windows (temporary)
+    name: Repeat the new tests (temporary)
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -64,9 +41,8 @@ jobs:
 
       - run: choco install protoc --yes --no-progress
 
-      - shell: bash
+      - working-directory: cmd/orda
+        shell: bash
         run: |
-          for module in . adapters/chi adapters/gin transport/grpc cmd/orda; do
-            echo "== $module"
-            (cd $module && go test -count=1 -v ./... 2>&1 | grep -A1 -E -- '--- (SKIP|FAIL)' || true)
-          done
+          go test -race -count=20 -v -run 'ModulesFile|WriteFileAtomic|Umlaut|LocalReplacement|RelativeReplacement' ./internal/generator |
+            grep -E '^(ok|FAIL|panic|--- )|_test.go:' | sed 's/ (.*//' | sort | uniq -c
