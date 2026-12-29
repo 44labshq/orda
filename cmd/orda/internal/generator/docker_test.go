@@ -53,7 +53,7 @@ func assertDockerFiles(t *testing.T, dir, port string) string {
 		"FROM golang:" + strings.TrimPrefix(version.Lang("go"+goVersion), "go") + "-alpine AS build\n",
 		"RUN CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w\" -o /out/app ./cmd\n",
 		"FROM gcr.io/distroless/static-debian13:nonroot\n",
-		"USER nonroot:nonroot\n",
+		"USER 65532:65532\n",
 		"EXPOSE " + port + "\n",
 		"ENTRYPOINT [\"/app\"]\n",
 	} {
