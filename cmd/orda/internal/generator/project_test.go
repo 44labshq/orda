@@ -1,14 +1,19 @@
 package generator
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestProjectMainTemplateSupportsRouters(t *testing.T) {
@@ -143,7 +148,56 @@ func TestNewProjectCompilesAndServesNativeRoutes(t *testing.T) {
 					t.Errorf("generated %s project's module graph has %s", router, module)
 				}
 			}
+			assertRunsUntilInterrupted(t)
 		})
+	}
+}
+
+// assertRunsUntilInterrupted uses the app of the project in the current
+// directory as people do: it starts the app, calls it and presses Ctrl-C.
+func assertRunsUntilInterrupted(t *testing.T) {
+	t.Helper()
+	main := filepath.Join("cmd", "main.go")
+	source, err := os.ReadFile(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, main, strings.Replace(string(source), `Addr: ":8080"`, `Addr: "127.0.0.1:0"`, 1))
+	app := filepath.Join(t.TempDir(), "app.exe")
+	if err := runGo(".", "build", "-o", app, "./cmd"); err != nil {
+		t.Fatalf("build the app: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, app)
+	allowInterrupt(cmd)
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	for lines := bufio.NewScanner(output); lines.Scan(); {
+		logs.WriteString(lines.Text() + "\n")
+		var entry struct{ Addr string }
+		if _ = json.Unmarshal(lines.Bytes(), &entry); entry.Addr == "" {
+			continue
+		}
+		if response, err := http.Get("http://" + entry.Addr + "/health/ready"); err != nil {
+			t.Errorf("call the app: %v", err)
+		} else if response.Body.Close(); response.StatusCode != http.StatusOK {
+			t.Errorf("GET /health/ready = %s", response.Status)
+		}
+		if err := interrupt(cmd); err != nil {
+			t.Fatalf("interrupt the app: %v", err)
+		}
+	}
+	if err := cmd.Wait(); err != nil || !strings.Contains(logs.String(), "http server stopped gracefully") {
+		t.Errorf("the app didn't stop as it should: %v\n%s", err, logs.String())
 	}
 }
 
