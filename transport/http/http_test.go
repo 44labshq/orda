@@ -373,52 +373,30 @@ func TestMiddlewareOrderAndShortCircuit(t *testing.T) {
 }
 
 func TestHealthEndpointsExposeOnlySanitizedStatus(t *testing.T) {
-	router := newTestRouter()
-	transport := New(router, Config{Addr: "127.0.0.1:0", Health: HealthConfig{ShowDetails: true}})
 	deps := testDeps()
 	deps.Health = func(context.Context) orda.HealthReport {
 		return orda.HealthReport{
-			Healthy:  false,
-			Modules:  map[string]bool{"user": false},
+			Modules:  map[string]bool{"order": true, "user": false},
 			Services: map[string]bool{"postgres": false},
 		}
 	}
-	if err := transport.Prepare(context.Background(), deps); err != nil {
-		t.Fatalf("Prepare() error = %v", err)
-	}
-	t.Cleanup(func() { _ = transport.Stop(context.Background()) })
+	handler := prepareHandler(t, New(newTestRouter(), Config{Addr: "127.0.0.1:0", Health: HealthConfig{ShowDetails: true}}), deps)
 
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://example.test/health/ready", nil)
-	if err != nil {
-		t.Fatalf("NewRequestWithContext() error = %v", err)
-	}
-	recorder := newResponseRecorder()
-	transport.server.Handler.ServeHTTP(recorder, request)
-	if recorder.status != http.StatusServiceUnavailable {
-		t.Fatalf("readiness status = %d, want %d", recorder.status, http.StatusServiceUnavailable)
-	}
-	var response map[string]any
-	if err := json.Unmarshal(recorder.body, &response); err != nil {
-		t.Fatalf("json.Unmarshal() error = %v", err)
-	}
-	modules, ok := response["modules"].(map[string]any)
-	if !ok {
-		t.Fatalf("readiness modules = %#v, want object", response["modules"])
-	}
-	user, ok := modules["user"].(map[string]any)
-	if !ok || len(user) != 1 || user["status"] != "error" {
-		t.Fatalf("readiness user status = %#v, want sanitized error status", modules["user"])
-	}
-	services, ok := response["services"].(map[string]any)
-	if !ok {
-		t.Fatalf("readiness services = %#v, want object", response["services"])
-	}
-	postgres, ok := services["postgres"].(map[string]any)
-	if !ok || len(postgres) != 1 || postgres["status"] != "error" {
-		t.Fatalf("readiness postgres status = %#v, want sanitized error status", services["postgres"])
-	}
-	if _, exposed := response["error"]; exposed || strings.Contains(string(recorder.body), "secret") {
-		t.Fatalf("readiness response exposed error details: %s", recorder.body)
+	for _, tt := range []struct {
+		path       string
+		wantStatus int
+		wantBody   string
+	}{
+		{"/health/live", http.StatusOK, `{"status":"ok"}`},
+		{
+			"/health/ready", http.StatusServiceUnavailable,
+			`{"status":"degraded","modules":{"order":{"status":"ok"},"user":{"status":"error"}},"services":{"postgres":{"status":"error"}}}`,
+		},
+	} {
+		response := serveRequest(handler, http.MethodGet, tt.path)
+		if response.Code != tt.wantStatus || strings.TrimSpace(response.Body.String()) != tt.wantBody {
+			t.Errorf("GET %s = %d %s, want %d %s", tt.path, response.Code, response.Body, tt.wantStatus, tt.wantBody)
+		}
 	}
 }
 
@@ -647,6 +625,41 @@ func TestStopForcesActiveRequestsClosedAfterDeadline(t *testing.T) {
 	}
 }
 
+func TestTransportRejectsInvalidLifecycleCalls(t *testing.T) {
+	transport := New(newTestRouter(), Config{Addr: "127.0.0.1:0"})
+	if err := transport.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "not prepared") {
+		t.Errorf("Run() before Prepare error = %v", err)
+	}
+	//lint:ignore SA1012 verifies the transport's public nil-context guard
+	if err := transport.Stop(nil); err == nil || !strings.Contains(err.Error(), "context is nil") {
+		t.Errorf("Stop(nil) error = %v", err)
+	}
+	serve(t, transport, testDeps())
+	if err := transport.Prepare(t.Context(), testDeps()); err == nil || !strings.Contains(err.Error(), "already prepared") {
+		t.Errorf("second Prepare() error = %v", err)
+	}
+}
+
+// brokenListener can't accept connections any more.
+type brokenListener struct{ net.Listener }
+
+func (brokenListener) Accept() (net.Conn, error) { return nil, errors.New("broken") }
+
+func TestRunReturnsTheServersError(t *testing.T) {
+	transport := New(newTestRouter(), Config{Addr: "127.0.0.1:0"})
+	if err := transport.Prepare(t.Context(), testDeps()); err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	transport.listener = brokenListener{transport.listener}
+
+	if err := transport.Run(t.Context()); err == nil || err.Error() != "http server: broken" {
+		t.Errorf("Run() error = %v, want the server's", err)
+	}
+	if err := transport.Stop(t.Context()); err != nil {
+		t.Errorf("Stop() error = %v", err)
+	}
+}
+
 type responseRecorder struct {
 	header http.Header
 	status int
@@ -872,6 +885,7 @@ func TestRequestBodyLimit(t *testing.T) {
 	}{
 		{name: "default limit rejects a declared length", contentLength: defaultMaxBodyBytes + 1, wantStatus: http.StatusRequestEntityTooLarge},
 		{name: "default limit accepts a declared length", contentLength: 1024, bodySize: 1024, wantStatus: http.StatusOK},
+		{name: "declared length at the limit", maxBodyBytes: 16, contentLength: 16, bodySize: 16, wantStatus: http.StatusOK},
 		{name: "declared length over the limit", maxBodyBytes: 16, contentLength: 17, bodySize: 17, wantStatus: http.StatusRequestEntityTooLarge},
 		{name: "undeclared length over the limit", maxBodyBytes: 16, contentLength: -1, bodySize: 32, wantStatus: http.StatusBadRequest, wantReadErr: true},
 		{name: "body within the limit", maxBodyBytes: 16, contentLength: -1, bodySize: 16, wantStatus: http.StatusOK},

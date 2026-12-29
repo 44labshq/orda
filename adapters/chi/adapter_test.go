@@ -14,6 +14,7 @@ import (
 	"github.com/44labshq/orda"
 	ordahttp "github.com/44labshq/orda/transport/http"
 	chi "github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 var _ ordahttp.RouteChecker = (*Adapter)(nil)
@@ -183,6 +184,37 @@ func TestServeHTTPPreservesPatternWhenNoChiRouteMatches(t *testing.T) {
 
 	if request.Pattern != "/fallback/" {
 		t.Fatalf("outer request pattern = %q, want preserved fallback pattern", request.Pattern)
+	}
+}
+
+// The transport's middleware may be a Chi router of its own.
+func TestServeHTTPInsideAnotherChiRouter(t *testing.T) {
+	inner := chi.NewRouter()
+	inner.Get("/users/{id}", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, chi.URLParam(r, "id")) })
+	var pattern string
+	outer := chi.NewRouter()
+	outer.Mount("/api", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		NewAdapter(inner).ServeHTTP(w, r)
+		pattern = r.Pattern
+	}))
+
+	response := httptest.NewRecorder()
+	outer.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/users/7", nil))
+	if response.Body.String() != "7" || pattern != "/api/users/{id}" {
+		t.Fatalf("answer = %q with pattern %q, want 7 with /api/users/{id}", response.Body, pattern)
+	}
+}
+
+// Chi's own GetHead asks the route context for the router.
+func TestMiddlewareCanLookUpRoutes(t *testing.T) {
+	router := chi.NewRouter()
+	router.Use(middleware.GetHead)
+	router.Get("/users", func(http.ResponseWriter, *http.Request) {})
+
+	response := httptest.NewRecorder()
+	NewAdapter(router).ServeHTTP(response, httptest.NewRequest(http.MethodHead, "/users", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("HEAD /users = %d, want the answer of the GET route", response.Code)
 	}
 }
 

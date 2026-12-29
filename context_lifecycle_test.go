@@ -148,8 +148,9 @@ func TestShutdownDuringStartupIsNotAnError(t *testing.T) {
 }
 
 // A hook that ignores a shutdown still finishes, but the next step of startup
-// doesn't begin.
+// doesn't begin. Start still reports what goes wrong while the app closes.
 func TestShutdownDuringAHookSkipsTheNextStep(t *testing.T) {
+	closeErr := errors.New("flush failed")
 	for hook, want := range map[string][]string{
 		"register": {"register module user", "close module user"},
 		"init":     {"register module user", "init module user", "stop module user", "close module user"},
@@ -163,7 +164,7 @@ func TestShutdownDuringAHookSkipsTheNextStep(t *testing.T) {
 			defer cancel()
 			recorder := &eventRecorder{}
 			run := func(context.Context) error { t.Error("Run was called"); return nil }
-			module := &fakeModule{name: "user", recorder: recorder, run: run}
+			module := &fakeModule{name: "user", recorder: recorder, run: run, close: func() error { return closeErr }}
 			transport := &fakeTransport{name: "http", recorder: recorder, run: run}
 			switch hook {
 			case "register":
@@ -176,8 +177,8 @@ func TestShutdownDuringAHookSkipsTheNextStep(t *testing.T) {
 			app := New(Config{Logger: discardLogger(), Transports: []Transport{transport}})
 			app.RegisterModules(module)
 
-			if err := app.Start(ctx); err != nil {
-				t.Fatalf("Start() error = %v", err)
+			if err := app.Start(ctx); !errors.Is(err, closeErr) || errors.Is(err, context.Canceled) {
+				t.Fatalf("Start() error = %v, want only %v", err, closeErr)
 			}
 			if events := recorder.snapshot(); !slices.Equal(events, want) {
 				t.Fatalf("events = %v, want %v", events, want)
@@ -679,6 +680,30 @@ func TestLifecycleRejectsInvalidCalls(t *testing.T) {
 	}
 	if err := app.Stop(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Stop() with an ended context error = %v", err)
+	}
+}
+
+func TestSecondStartLeavesTheRunningAppAlone(t *testing.T) {
+	running := make(chan struct{})
+	app := New(Config{Logger: discardLogger()})
+	app.RegisterModules(&fakeModule{name: "user", run: func(ctx context.Context) error {
+		close(running)
+		<-ctx.Done()
+		return nil
+	}})
+	done := make(chan error, 1)
+	go func() { done <- app.Start(t.Context()) }()
+	waitForSignal(t, running, "Run")
+	waitForAppState(t, app, appStateRunning)
+
+	if err := app.Start(t.Context()); err == nil || !strings.Contains(err.Error(), "cannot start from running state") {
+		t.Errorf("second Start() error = %v", err)
+	}
+	if err := app.Stop(t.Context()); err != nil {
+		t.Errorf("Stop() error = %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("first Start() error = %v", err)
 	}
 }
 
