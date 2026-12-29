@@ -100,7 +100,8 @@ func waitForFile(do func() error) error {
 }
 
 // inUse reports whether err says that another program has a file open, such as
-// an editor or the compiler. Windows doesn't replace or delete such files.
+// an editor or the compiler. Windows doesn't replace or delete such files, and
+// doesn't let others read one that's being replaced.
 func inUse(err error) bool {
 	const sharingViolation = syscall.Errno(32)
 	return runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || errors.Is(err, sharingViolation))

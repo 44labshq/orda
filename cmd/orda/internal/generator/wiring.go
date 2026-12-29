@@ -61,7 +61,11 @@ func readModulesFile() (*projectFile, error) {
 	}
 	file := &projectFile{path: modulesFile, mode: info.Mode()}
 	if file.mode.IsRegular() {
-		if file.content, err = os.ReadFile(modulesFile); err != nil {
+		err := waitForFile(func() (err error) {
+			file.content, err = os.ReadFile(modulesFile)
+			return err
+		})
+		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", modulesFile, err)
 		}
 	}
