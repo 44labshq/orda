@@ -559,7 +559,9 @@ func TestStopCancelsRequestsHalfwayToItsDeadline(t *testing.T) {
 }
 
 // A handler that's blocked on a slow client doesn't notice that its context has
-// ended. Stop closes the connection then, and still waits for the handler.
+// ended. Stop closes the connection then, and still waits for the handler. It
+// doesn't wait for one that serves a WebSocket: that may end later, when the
+// module's Stop closes the connection.
 func TestStopClosesTheConnectionsOfSlowClients(t *testing.T) {
 	for name, handle := range map[string]http.HandlerFunc{
 		"client sends nothing": func(_ http.ResponseWriter, r *http.Request) {
@@ -573,9 +575,20 @@ func TestStopClosesTheConnectionsOfSlowClients(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			started := make(chan struct{})
+			started, taken, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			defer close(stopped)
 			var returned atomic.Bool
 			router := newTestRouter()
+			router.Get("/ws", func(w http.ResponseWriter, _ *http.Request) {
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Errorf("Hijack() error = %v", err)
+					return
+				}
+				defer conn.Close()
+				close(taken)
+				<-stopped
+			})
 			router.add(http.MethodPost, "/slow", func(w http.ResponseWriter, r *http.Request) {
 				close(started)
 				handle(w, r)
@@ -584,15 +597,20 @@ func TestStopClosesTheConnectionsOfSlowClients(t *testing.T) {
 			})
 			transport := New(router, Config{Addr: "127.0.0.1:0"})
 			serve(t, transport, testDeps())
-			conn, err := net.Dial("tcp", transport.Addr().String())
-			if err != nil {
-				t.Fatalf("Dial() error = %v", err)
+			send := func(request string) {
+				conn, err := net.Dial("tcp", transport.Addr().String())
+				if err != nil {
+					t.Fatalf("Dial() error = %v", err)
+				}
+				t.Cleanup(func() { conn.Close() })
+				if _, err := io.WriteString(conn, request); err != nil {
+					t.Fatalf("send the request: %v", err)
+				}
 			}
-			defer conn.Close()
-			if _, err := io.WriteString(conn, "POST /slow HTTP/1.1\r\nHost: orda\r\nContent-Length: 1\r\n\r\n"); err != nil {
-				t.Fatalf("send the request: %v", err)
-			}
+			send("POST /slow HTTP/1.1\r\nHost: orda\r\nContent-Length: 1\r\n\r\n")
 			waitForSignal(t, started, "HTTP request")
+			send("GET /ws HTTP/1.1\r\nHost: orda\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+			waitForSignal(t, taken, "the handler to take its connection")
 
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
