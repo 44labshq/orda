@@ -325,12 +325,12 @@ func TestProtocPluginsComeFromGoMod(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	flags, err := protocPluginFlags(&out)
+	dirs, err := protocPluginDirs(&out)
 	if err != nil {
-		t.Fatalf("protocPluginFlags() error = %v", err)
+		t.Fatalf("protocPluginDirs() error = %v", err)
 	}
 	if want := "  edit   go mod (tool protoc-gen-go, protoc-gen-go-grpc)\n"; out.String() != want {
-		t.Errorf("protocPluginFlags() printed %q, want %q", out.String(), want)
+		t.Errorf("protocPluginDirs() printed %q, want %q", out.String(), want)
 	}
 	content, err := os.ReadFile("go.mod")
 	if err != nil {
@@ -355,14 +355,11 @@ func TestProtocPluginsComeFromGoMod(t *testing.T) {
 	if got := versions["google.golang.org/grpc/cmd/protoc-gen-go-grpc"]; got != protocGenGoGRPCVersion {
 		t.Errorf("go.mod requires protoc-gen-go-grpc %s, want %s", got, protocGenGoGRPCVersion)
 	}
-	if len(flags) != 2 {
-		t.Fatalf("protocPluginFlags() = %q, want one flag per plugin", flags)
+	if len(dirs) != 2 {
+		t.Fatalf("protocPluginDirs() = %q, want one directory per plugin", dirs)
 	}
 	for i, name := range []string{"protoc-gen-go", "protoc-gen-go-grpc"} {
-		plugin, ok := strings.CutPrefix(flags[i], "--plugin="+name+"=")
-		if !ok {
-			t.Fatalf("flag %q doesn't name %s", flags[i], name)
-		}
+		plugin := filepath.Join(dirs[i], name)
 		if output, err := exec.Command(plugin, "--version").CombinedOutput(); err != nil {
 			t.Errorf("%s --version: %v\n%s", plugin, err, output)
 		}
@@ -370,10 +367,10 @@ func TestProtocPluginsComeFromGoMod(t *testing.T) {
 
 	// The second run finds the tools and adds nothing.
 	out.Reset()
-	if _, err := protocPluginFlags(&out); err != nil {
-		t.Fatalf("protocPluginFlags() again: %v", err)
+	if _, err := protocPluginDirs(&out); err != nil {
+		t.Fatalf("protocPluginDirs() again: %v", err)
 	}
 	if out.Len() > 0 {
-		t.Errorf("protocPluginFlags() again printed %q, want nothing", out.String())
+		t.Errorf("protocPluginDirs() again printed %q, want nothing", out.String())
 	}
 }
