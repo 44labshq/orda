@@ -61,7 +61,9 @@ type Middleware func(http.Handler) http.Handler
 // Server.TLSConfig has a certificate, and plain HTTP otherwise; setting TLS as
 // well is an error. Set the time limits above on it too: net/http has none of
 // its own, and then a client that never finishes its request keeps its
-// connection forever.
+// connection forever. If a load balancer in front keeps unused connections for
+// more than 2 minutes, set an even longer IdleTimeout: otherwise a request now
+// and then arrives on a connection that has just been closed.
 //
 // Whichever server is used, every request passes through panic recovery and
 // the MaxBodyBytes limit. A panicking handler is logged with its stack and
@@ -98,6 +100,11 @@ type Config struct {
 	// gets 413 before any handler runs; reading past the limit fails with
 	// *http.MaxBytesError. The limit is for all routes: when one of them needs
 	// more, raise it here and wrap the others in http.MaxBytesHandler.
+	//
+	// Go puts uploaded files that don't fit in memory, 32 MB by default, in
+	// temporary files. The transport deletes them after the request, unless
+	// middleware on the router passed on a copy of it, as r.WithContext makes.
+	// Then the handler has to call r.MultipartForm.RemoveAll.
 	MaxBodyBytes int64
 }
 

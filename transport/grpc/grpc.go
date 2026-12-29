@@ -46,6 +46,11 @@ type Module interface {
 // setting ServerOptions as well is an error. Give it UnaryRecovery and
 // StreamRecovery to recover panics as the built server does.
 //
+// Nothing limits how long a client keeps a connection or an unfinished RPC
+// open, because a limit would end long streams too. If strangers can reach the
+// port, set limits with grpc.KeepaliveParams in ServerOptions, such as
+// MaxConnectionIdle and MaxConnectionAge.
+//
 // When the application stops, RPCs have half of its shutdown time to finish.
 // The transport then cancels those that still run, so that a stream can't keep
 // the application from closing its database.
