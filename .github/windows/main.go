@@ -5,238 +5,208 @@
 package main
 
 import (
-	"errors"
 	"fmt"
-	"io"
-	"maps"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
+	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
 
+const newConsole = 0x10
+
 var (
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	checkout = os.Getenv("GITHUB_WORKSPACE")
 	work     = filepath.Join(os.Getenv("RUNNER_TEMP"), "look")
+	orda     = filepath.Join(work, "orda.exe")
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "press" {
+		press(os.Args[2])
+		return
+	}
 	must(os.MkdirAll(work, 0o755))
-	orda := filepath.Join(work, "orda.exe")
+	os.Setenv("GOBIN", work)
+	os.Setenv("PATH", work+";"+os.Getenv("PATH"))
 	run(filepath.Join(checkout, "cmd", "orda"), "go", "build", "-o", orda, ".")
-	title("64 clients at the same time, then Ctrl-C")
-	load(orda)
-	title("eight commands at the same time")
-	atTheSameTime(orda, "same")
-	title("one command at a time, while a program keeps reading modules.go")
-	whileRead(orda, "read")
-}
+	run(work, "go", "install", "github.com/air-verse/air@v1.68.0")
+	run(work, orda, "new", "shop", "--module", "example.com/shop", "--local", checkout)
+	shop := filepath.Join(work, "shop")
 
-// load calls an app from 64 clients at the same time, and interrupts it while
-// they do.
-func load(orda string) {
-	project := create(orda, work, "load")
-	run(project, orda, "gen", "module", "user")
-	run(project, "go", "build", "-o", "app.exe", "./cmd")
-	log, err := os.Create(filepath.Join(project, "log.txt"))
+	title("arguments for the app")
+	main := filepath.Join(shop, "cmd", "main.go")
+	original, err := os.ReadFile(main)
 	must(err)
-	defer log.Close()
-	app := exec.Command(filepath.Join(project, "app.exe"))
-	app.Dir, app.Stdout, app.Stderr = project, log, log
-	app.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
-	must(app.Start())
+	must(os.WriteFile(main, []byte(`package main
 
-	client := http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 64}, Timeout: 40 * time.Second}
-	call := func(i int) error {
-		var response *http.Response
-		var err error
-		if i%4 == 0 {
-			response, err = client.Post("http://127.0.0.1:8080/user", "application/json", strings.NewReader("{}"))
-		} else {
-			response, err = client.Get("http://127.0.0.1:8080/health/ready")
-		}
-		if err != nil {
-			return err
-		}
-		defer response.Body.Close()
-		if _, err := io.Copy(io.Discard, response.Body); err != nil {
-			return err
-		}
-		if response.StatusCode >= 300 {
-			return errors.New(response.Status)
-		}
-		return nil
-	}
-	for begin := time.Now(); call(1) != nil; time.Sleep(20 * time.Millisecond) {
-		if time.Since(begin) > 20*time.Second {
-			panic("the app doesn't answer")
-		}
-	}
+import (
+	"fmt"
+	"os"
+	"time"
+)
 
-	var stopping, ended atomic.Bool
-	var answered atomic.Int64
-	var mutex sync.Mutex
-	problems := map[string]int{}
-	var clients sync.WaitGroup
-	for range 64 {
-		clients.Go(func() {
-			for i := 0; !ended.Load(); i++ {
-				before := !stopping.Load()
-				if err := call(i); err != nil {
-					problem := numbers.ReplaceAllString(err.Error(), "#")
-					if before && !stopping.Load() {
-						problem = "BEFORE Ctrl-C: " + problem
-					}
-					mutex.Lock()
-					problems[problem]++
-					mutex.Unlock()
-					time.Sleep(5 * time.Millisecond)
-					continue
-				}
-				answered.Add(1)
-			}
-		})
-	}
-	time.Sleep(20 * time.Second)
-	atStop := answered.Load()
-	stopping.Store(true)
+func main() {
+	fmt.Printf("ARGUMENTS %q\n", os.Args[1:])
+	time.Sleep(time.Minute)
+}
+`), 0o644))
+	dev(shop, "ARGUMENTS", "--port", "9000", "--name=shop", "two words", `a "quote"`, "100%")
+
+	title("a module that takes 3 seconds to stop: a reload, then Ctrl-C")
+	must(os.WriteFile(main, original, 0o644))
+	run(shop, orda, "gen", "module", "slow")
+	stop := filepath.Join(shop, "internal", "modules", "slow", "slow_stop.go")
+	must(os.WriteFile(stop, []byte(`package slow
+
+import (
+	"context"
+	"log"
+	"time"
+)
+
+func (m *Module) Stop(context.Context) error {
+	log.Print("STOPPING")
+	time.Sleep(3 * time.Second)
+	log.Print("STOPPED")
+	return nil
+}
+`), 0o644))
+	p := start(shop, orda, "dev")
+	p.waitFor("starting http server", 60*time.Second)
+	content, err := os.ReadFile(stop)
+	must(err)
+	must(os.WriteFile(stop, append(content, "\n// changed\n"...), 0o644))
+	p.waitFor("has changed", 30*time.Second)
+	time.Sleep(6 * time.Second)
 	begin := time.Now()
-	sent, _, err := syscall.NewLazyDLL("kernel32.dll").NewProc("GenerateConsoleCtrlEvent").Call(syscall.CTRL_BREAK_EVENT, uintptr(app.Process.Pid))
-	if sent == 0 {
-		fmt.Println("!!", err)
+	p.pressCtrlC()
+	p.wait(50 * time.Second)
+	fmt.Println("== ended after", time.Since(begin).Round(time.Millisecond))
+
+	title("code that doesn't compile, then a correction")
+	must(os.WriteFile(main, []byte("package main\n\nfunc main() { missing() }\n"), 0o644))
+	p = start(shop, orda, "dev")
+	p.waitFor("missing", 60*time.Second)
+	must(os.WriteFile(main, original, 0o644))
+	p.waitFor("starting http server", 60*time.Second)
+	p.pressCtrlC()
+	p.wait(30 * time.Second)
+}
+
+// dev runs orda dev until the app writes text, and presses Ctrl-C.
+func dev(shop, text string, args ...string) {
+	arguments := []string{"dev"}
+	if len(args) > 0 {
+		arguments = append(append(arguments, "--"), args...)
 	}
-	err = app.Wait()
-	fmt.Printf("== ended after %v: %v\n", time.Since(begin).Round(time.Millisecond), err)
-	ended.Store(true)
-	clients.Wait()
-	fmt.Printf("== answered: %d before Ctrl-C, %d after\n", atStop, answered.Load()-atStop)
-	for _, problem := range slices.Sorted(maps.Keys(problems)) {
-		fmt.Printf("== %d times: %s\n", problems[problem], problem)
-	}
-	content, err := os.ReadFile(filepath.Join(project, "log.txt"))
-	check(err)
-	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
-	fmt.Println(strings.Join(lines[max(0, len(lines)-7):], "\n"))
-}
-
-func create(orda, dir, name string) string {
-	run(dir, orda, "new", name, "--module", "example.com/"+name, "--local", checkout)
-	return filepath.Join(dir, name)
-}
-
-func atTheSameTime(orda, name string) {
-	project := create(orda, work, name)
-	results := newResults()
-	for round := range 120 {
-		var group sync.WaitGroup
-		for command := range 8 {
-			group.Go(func() { results.generate(orda, project, fmt.Sprintf("m%dn%d", round, command)) })
-		}
-		group.Wait()
-	}
-	results.print(project)
-}
-
-func whileRead(orda, name string) {
-	project := create(orda, work, name)
-	results := newResults()
-	done := make(chan struct{})
-	var reader sync.WaitGroup
-	reader.Go(func() {
-		for {
-			select {
-			case <-done:
-				return
-			default:
-				_, _ = os.ReadFile(filepath.Join(project, "internal", "modules", "modules.go"))
-				time.Sleep(time.Millisecond)
-			}
-		}
-	})
-	for i := range 400 {
-		results.generate(orda, project, fmt.Sprintf("m%d", i))
-	}
-	close(done)
-	reader.Wait()
-	results.print(project)
-}
-
-// results counts what goes wrong, by message.
-type results struct {
-	sync.Mutex
-	commands int
-	slowest  time.Duration
-	problems map[string]int
-	first    map[string]string
-}
-
-func newResults() *results {
-	return &results{problems: map[string]int{}, first: map[string]string{}}
-}
-
-var numbers = regexp.MustCompile(`\d+`)
-
-func (r *results) generate(orda, project, name string) {
-	cmd := exec.Command(orda, "gen", "module", name)
-	cmd.Dir = project
+	p := start(shop, orda, arguments...)
+	p.waitFor(text, 60*time.Second)
 	begin := time.Now()
-	output, err := cmd.CombinedOutput()
-	r.Lock()
-	defer r.Unlock()
-	r.commands++
-	r.slowest = max(r.slowest, time.Since(begin))
+	p.pressCtrlC()
+	p.wait(50 * time.Second)
+	fmt.Println("== ended after", time.Since(begin).Round(time.Millisecond))
+	output, _ := exec.Command("tasklist", "/FO", "CSV", "/NH").Output()
 	for line := range strings.Lines(string(output)) {
-		if strings.HasPrefix(line, "Error") || strings.Contains(line, "couldn't") || strings.Contains(line, "Don't forget") {
-			problem := fmt.Sprintf("[%v] %s", err, strings.TrimSpace(numbers.ReplaceAllString(line, "#")))
-			r.problems[problem]++
+		if strings.HasPrefix(line, `"main.exe"`) || strings.HasPrefix(line, `"air.exe"`) {
+			fmt.Println("!! still running:", strings.TrimSpace(line))
+		}
+	}
+}
+
+type process struct {
+	cmd  *exec.Cmd
+	log  string
+	done chan error
+}
+
+// start runs a command in a console window of its own.
+func start(dir, name string, args ...string) *process {
+	file, err := os.CreateTemp(work, "log*.txt")
+	must(err)
+	cmd := exec.Command(name, args...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, file, file
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: newConsole, HideWindow: true}
+	fmt.Printf("$ %s %q &\n", filepath.Base(name), args)
+	must(cmd.Start())
+	p := &process{cmd, file.Name(), make(chan error, 1)}
+	go func() {
+		p.done <- cmd.Wait()
+		file.Close()
+	}()
+	return p
+}
+
+func (p *process) output() string {
+	content, _ := os.ReadFile(p.log)
+	return string(content)
+}
+
+func (p *process) waitFor(text string, limit time.Duration) {
+	for end := time.Now().Add(limit); !strings.Contains(p.output(), text); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			fmt.Printf("!! %q didn't come\n", text)
 			return
 		}
 	}
+}
+
+func (p *process) wait(limit time.Duration) {
+	select {
+	case err := <-p.done:
+		fmt.Println("ended:", err)
+	case <-time.After(limit):
+		fmt.Println("!! still running after", limit)
+		run(work, "taskkill", "/T", "/F", "/PID", strconv.Itoa(p.cmd.Process.Pid))
+	}
+	fmt.Println(p.output())
+}
+
+func (p *process) pressCtrlC() {
+	self, err := os.Executable()
+	must(err)
+	output, err := exec.Command(self, "press", strconv.Itoa(p.cmd.Process.Pid)).CombinedOutput()
 	if err != nil {
-		r.problems[fmt.Sprintf("[%v] %s", err, output)]++
+		fmt.Printf("(no Ctrl-C: %s)\n", strings.TrimSpace(string(output)))
 	}
 }
 
-func (r *results) print(project string) {
-	list, err := os.ReadFile(filepath.Join(project, "internal", "modules", "modules.go"))
-	check(err)
-	entries, err := os.ReadDir(filepath.Join(project, "internal", "modules"))
-	check(err)
-	total := 0
-	for _, problem := range slices.Sorted(maps.Keys(r.problems)) {
-		total += r.problems[problem]
-		fmt.Printf("!! %d times: %s\n", r.problems[problem], problem)
+// press moves to the console of another process and presses Ctrl-C there.
+func press(pid string) {
+	number, err := strconv.Atoi(pid)
+	must(err)
+	_ = control("FreeConsole")
+	for _, err := range []error{
+		control("AttachConsole", uintptr(number)),
+		control("SetConsoleCtrlHandler", 0, 1),
+		control("GenerateConsoleCtrlEvent", syscall.CTRL_C_EVENT, 0),
+	} {
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
 	}
-	fmt.Printf("== %d commands, %d problems, the slowest took %v; modules listed: %d, entries in internal/modules: %d\n",
-		r.commands, total, r.slowest.Round(time.Millisecond), strings.Count(string(list), ".New(),"), len(entries))
+	time.Sleep(200 * time.Millisecond)
+}
+
+func control(name string, args ...uintptr) error {
+	if ok, _, err := kernel32.NewProc(name).Call(args...); ok == 0 {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
 }
 
 func run(dir, name string, args ...string) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
-	begin := time.Now()
 	output, err := cmd.CombinedOutput()
-	lines := strings.SplitAfter(string(output), "\n")
-	for i, line := range lines {
-		lines[i] = "    " + strings.TrimRight(line, "\r\n") + "\n"
-	}
-	fmt.Printf("$ %s %s\n%s[%v, %v]\n", filepath.Base(name), strings.Join(args, " "), strings.Join(lines, ""), err, time.Since(begin).Round(time.Millisecond))
+	fmt.Printf("$ %s %s\n%s[%v]\n", filepath.Base(name), strings.Join(args, " "), output, err)
 }
 
 func title(text string) { fmt.Printf("\n===== %s\n", text) }
-
-func check(err error) {
-	if err != nil {
-		fmt.Println("!!", err)
-	}
-}
 
 func must(err error) {
 	if err != nil {

@@ -27,12 +27,14 @@ jobs:
 
       - run: go run ./.github/windows
 
-  repeat:
-    name: Repeat the new tests (temporary)
+  old:
+    name: The new tests on the old code (temporary)
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -41,8 +43,10 @@ jobs:
 
       - run: choco install protoc --yes --no-progress
 
-      - working-directory: cmd/orda
+      # All of them have to fail.
+      - working-directory: cmd/orda/internal/generator
         shell: bash
         run: |
-          go test -race -count=20 -v -run 'ModulesFile|WriteFileAtomic|Umlaut|LocalReplacement|RelativeReplacement' ./internal/generator |
-            grep -E '^(ok|FAIL|panic|--- )|_test.go:' | sed 's/ (.*//' | sort | uniq -c
+          git checkout 23a93ca -- project.go proto.go files.go wiring.go
+          printf 'package generator\n\nimport "io"\n\nfunc protocPluginDirs(io.Writer) ([]string, error) { return nil, nil }\n' > shim.go
+          go test -count=1 -v -run 'TestRelativeReplacementPath|Umlaut|WaitsFor' . || true
