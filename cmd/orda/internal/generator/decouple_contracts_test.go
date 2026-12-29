@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -167,7 +168,7 @@ func TestDecoupleModulePreservesFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Mode().Perm() != 0o600 {
+		if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 			t.Errorf("%s permissions = %o, want 600", path, info.Mode().Perm())
 		}
 	}

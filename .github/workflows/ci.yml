@@ -32,12 +32,17 @@ jobs:
           fi
 
   modules:
-    name: ${{ matrix.name }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}${{ matrix.os == 'windows-latest' && ' on Windows' || '' }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
-        include:
+        os: [ubuntu-latest, windows-latest]
+        name: [Framework, gRPC Transport, CLI, Chi Adapter, Gin Adapter]
+        include: # adds its directory to each module
           - name: Framework
             directory: .
           - name: gRPC Transport
@@ -63,6 +68,7 @@ jobs:
         run: go vet ./...
 
       - name: Staticcheck
+        if: runner.os == 'Linux'
         working-directory: ${{ matrix.directory }}
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
@@ -81,14 +87,19 @@ jobs:
       - name: Install protoc for generator tests
         if: matrix.directory == 'cmd/orda'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y protobuf-compiler
+          if [ "$RUNNER_OS" = Windows ]; then
+            choco install protoc --yes --no-progress
+          else
+            sudo apt-get update
+            sudo apt-get install -y protobuf-compiler
+          fi
 
       - name: Test
         working-directory: ${{ matrix.directory }}
         run: go test -race -count=1 ./...
 
       - name: Vulnerability scan
+        if: runner.os == 'Linux'
         working-directory: ${{ matrix.directory }}
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
