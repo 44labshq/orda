@@ -999,6 +999,7 @@ func TestRequestBodyLimit(t *testing.T) {
 func TestTemporaryFilesOfUploadsAreDeleted(t *testing.T) {
 	temp := t.TempDir()
 	t.Setenv("TMPDIR", temp)
+	t.Setenv("TMP", temp) // the same on Windows
 	files := func() int {
 		entries, err := os.ReadDir(temp)
 		if err != nil {

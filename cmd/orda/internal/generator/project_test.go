@@ -102,7 +102,7 @@ func TestNewProjectCompilesAndServesNativeRoutes(t *testing.T) {
 			if err := NewProject(&summary, project, "example.com/"+project, router, root); err != nil {
 				t.Fatalf("NewProject() error = %v", err)
 			}
-			if want := "  create cmd/main.go\n  create internal/modules/modules.go\n  create .air.toml\n"; !strings.Contains(summary.String(), want) {
+			if want := "  create cmd/main.go\n  create internal/modules/modules.go\n  create .air.toml\n"; !strings.Contains(filepath.ToSlash(summary.String()), want) {
 				t.Errorf("NewProject() doesn't print its files relative to the project:\n%s", summary.String())
 			}
 			if got := strings.Contains(summary.String(), "  go work use "+project+"\n  cd "+project+"\n"); got != inWorkspace {
@@ -388,12 +388,18 @@ func assertPortableLocalReplacements(t *testing.T, projectDir, router, ordaPath 
 		t.Fatalf("ReadFile(go.mod) error = %v", err)
 	}
 	goMod := string(content)
+	absProjectDir, err := filepath.Abs(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows has no relative path between two drives.
+	sameDrive := filepath.VolumeName(absProjectDir) == filepath.VolumeName(ordaPath)
 
 	relOrdaPath, err := relativeReplacementPath(projectDir, ordaPath)
 	if err != nil {
 		t.Fatalf("relativeReplacementPath(orda) error = %v", err)
 	}
-	if filepath.IsAbs(filepath.FromSlash(relOrdaPath)) {
+	if sameDrive && filepath.IsAbs(filepath.FromSlash(relOrdaPath)) {
 		t.Fatalf("orda replacement path is absolute: %q", relOrdaPath)
 	}
 	wantOrda := "replace github.com/44labshq/orda => " + relOrdaPath
@@ -417,7 +423,7 @@ func assertPortableLocalReplacements(t *testing.T, projectDir, router, ordaPath 
 	if err != nil {
 		t.Fatalf("relativeReplacementPath(adapter) error = %v", err)
 	}
-	if filepath.IsAbs(filepath.FromSlash(relAdapterPath)) {
+	if sameDrive && filepath.IsAbs(filepath.FromSlash(relAdapterPath)) {
 		t.Fatalf("adapter replacement path is absolute: %q", relAdapterPath)
 	}
 	wantAdapter := "replace github.com/44labshq/orda/adapters/" + router + " => " + relAdapterPath
