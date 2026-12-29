@@ -129,9 +129,9 @@ func lockModulesFile() (unlock func(), err error) {
 	for range 200 {
 		err := writeFileExclusive(lock, nil, 0o600)
 		if err == nil {
-			return func() { os.Remove(lock) }, nil
+			return func() { _ = waitForFile(func() error { return os.Remove(lock) }) }, nil
 		}
-		if !errors.Is(err, os.ErrExist) {
+		if !errors.Is(err, os.ErrExist) && !inUse(err) {
 			return nil, err
 		}
 		time.Sleep(10 * time.Millisecond)

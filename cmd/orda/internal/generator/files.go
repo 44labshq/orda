@@ -7,6 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
 )
 
 // createFiles writes files under dir, refusing to overwrite one that exists,
@@ -78,10 +81,29 @@ func writeFileAtomic(path string, content []byte, mode os.FileMode) (err error) 
 	if err := errors.Join(err, file.Chmod(mode), file.Close()); err != nil {
 		return fmt.Errorf("write temporary file for %s: %w", path, err)
 	}
-	if err := os.Rename(file.Name(), path); err != nil {
+	if err := waitForFile(func() error { return os.Rename(file.Name(), path) }); err != nil {
 		return fmt.Errorf("replace file %s: %w", path, err)
 	}
 	return nil
+}
+
+// waitForFile repeats do for up to two seconds, while it fails because another
+// program has the file open. The go command does the same.
+func waitForFile(do func() error) error {
+	for range 200 {
+		if err := do(); !inUse(err) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return do()
+}
+
+// inUse reports whether err says that another program has a file open, such as
+// an editor or the compiler. Windows doesn't replace or delete such files.
+func inUse(err error) bool {
+	const sharingViolation = syscall.Errno(32)
+	return runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || errors.Is(err, sharingViolation))
 }
 
 // checkAbsent returns taken if something is at path, even a broken symlink.

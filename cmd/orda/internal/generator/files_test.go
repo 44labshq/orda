@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCreateFilesRefusesToOverwrite(t *testing.T) {
@@ -64,6 +65,24 @@ func TestWriteFileAtomic(t *testing.T) {
 	}
 	if len(entries) != 2 {
 		t.Errorf("a failed write left %v, want only modules.go and taken", entries)
+	}
+}
+
+// Windows doesn't replace a file that another program has open.
+func TestWriteFileAtomicWaitsForReaders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "modules.go")
+	writeFixture(t, path, "original")
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(100*time.Millisecond, func() { reader.Close() })
+
+	if err := writeFileAtomic(path, []byte("replacement"), 0o644); err != nil {
+		t.Fatalf("writeFileAtomic() error = %v", err)
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != "replacement" {
+		t.Errorf("content = %q, %v; want replacement", content, err)
 	}
 }
 
