@@ -132,6 +132,13 @@ func cancellableRequests(server *http.Server) func() {
 	return func() { cancel(errStopping) }
 }
 
+// transportHandler is the handler of a Server that transport uses. A second
+// transport would replace it, and with it the first one's middleware.
+type transportHandler struct {
+	http.Handler
+	transport *Transport
+}
+
 // countHandlers counts the requests that next is handling in running. It leaves
 // out upgrade requests, because their handlers may take over the connection, and
 // then Stop doesn't wait for them.

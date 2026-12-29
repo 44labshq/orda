@@ -283,6 +283,55 @@ func TestServerWithACertificateServesHTTPS(t *testing.T) {
 	}
 }
 
+func TestPrepareRefusesTheServerOfAnotherTransport(t *testing.T) {
+	server := &http.Server{}
+	router := newTestRouter()
+	router.Get("/", func(http.ResponseWriter, *http.Request) {})
+	first := New(router, Config{Name: "public", Addr: "127.0.0.1:0", Server: server})
+	baseURL := serve(t, first, testDeps())
+
+	second := New(newTestRouter(), Config{Name: "admin", Addr: "127.0.0.1:0", Server: server})
+	if err := second.Prepare(t.Context(), testDeps()); err == nil || !strings.Contains(err.Error(), "requires a Server of its own") {
+		t.Errorf("Prepare() error = %v", err)
+	}
+	response, err := http.Get(baseURL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Errorf("the first transport answers %s, want its own router's 200", response.Status)
+	}
+}
+
+// When another part of the application fails to start, a program may try again
+// with a new application and the same server.
+func TestPrepareTakesTheServerOfAStoppedTransport(t *testing.T) {
+	server := &http.Server{}
+	first := New(newTestRouter(), Config{Addr: "127.0.0.1:0", Server: server})
+	if err := first.Prepare(t.Context(), testDeps()); err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	if err := first.Prepare(t.Context(), testDeps()); err == nil || !strings.Contains(err.Error(), "already prepared") {
+		t.Errorf("second Prepare() error = %v", err)
+	}
+	if err := first.Stop(t.Context()); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+
+	router := newTestRouter()
+	router.Get("/", func(http.ResponseWriter, *http.Request) {})
+	baseURL := serve(t, New(router, Config{Addr: "127.0.0.1:0", Server: server}), testDeps())
+	response, err := http.Get(baseURL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Errorf("GET / = %s, want 200", response.Status)
+	}
+}
+
 func TestPrepareRequiresAdapter(t *testing.T) {
 	transport := New(nil, Config{})
 	err := transport.Prepare(context.Background(), testDeps())

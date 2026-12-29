@@ -181,6 +181,11 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 	if t.listener != nil {
 		return errors.New("http transport is already prepared")
 	}
+	if server := t.config.Server; server != nil {
+		if other, ok := server.Handler.(transportHandler); ok && !other.transport.stopping.Load() {
+			return errors.New("http transport requires a Server of its own: another transport already uses this one")
+		}
+	}
 
 	// Panics are recovered on both sides of the middleware: inside, so that it
 	// sees the 500, and outside, for its own.
@@ -228,7 +233,7 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 		}
 	}
 	server.Addr = addr
-	server.Handler = handler
+	server.Handler = transportHandler{handler, t}
 
 	t.logger = deps.Logger
 	t.server = server
