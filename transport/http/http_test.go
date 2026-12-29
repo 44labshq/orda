@@ -707,6 +707,28 @@ func TestHandlerPanicReturns500AndServerKeepsServing(t *testing.T) {
 	}
 }
 
+// Java's HTTP client and curl --http2 offer HTTP/2 with every plain request.
+func TestHandlerPanicReturns500ToAClientThatOffersHTTP2(t *testing.T) {
+	router := newTestRouter()
+	router.Get("/panic", func(http.ResponseWriter, *http.Request) { panic("boom") })
+	baseURL := serve(t, New(router, Config{Addr: "127.0.0.1:0"}), testDeps())
+	request, err := http.NewRequest(http.MethodGet, baseURL+"/panic", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Connection", "Upgrade, HTTP2-Settings")
+	request.Header.Set("Upgrade", "h2c")
+	client := &http.Client{Timeout: 2 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("GET /panic error = %v, want a 500 response", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("GET /panic status = %d, want 500", response.StatusCode)
+	}
+}
+
 // Access logs and metrics in Config.Middleware count a panic as the 500 that the
 // client gets. Middleware that panics itself is recovered too.
 func TestPanicsAreRecoveredOnBothSidesOfMiddleware(t *testing.T) {

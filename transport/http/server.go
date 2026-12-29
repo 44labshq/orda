@@ -53,8 +53,12 @@ func recoverPanics(transport string, logger *slog.Logger, next http.Handler) htt
 }
 
 // isUpgrade reports whether r asks to switch protocols, as a WebSocket
-// handshake does.
+// handshake does. Some clients offer HTTP/2 that way with every request, which
+// net/http ignores.
 func isUpgrade(r *http.Request) bool {
+	if strings.EqualFold(r.Header.Get("Upgrade"), "h2c") {
+		return false
+	}
 	for _, value := range r.Header.Values("Connection") {
 		for token := range strings.SplitSeq(value, ",") {
 			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
