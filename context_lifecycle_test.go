@@ -678,8 +678,39 @@ func TestLifecycleRejectsInvalidCalls(t *testing.T) {
 	if err := app.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "cannot start from closed state") {
 		t.Fatalf("second Start() error = %v", err)
 	}
-	if err := app.Stop(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Stop() with an ended context error = %v", err)
+	if err := app.Stop(ctx); err != nil {
+		t.Fatalf("Stop() of a closed application error = %v, want the result of Start", err)
+	}
+}
+
+// A program may wait for Ctrl-C and pass on the context that it ended.
+func TestStopWithAnEndedContextStillStops(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, ctx := range []context.Context{cancelled, expired} {
+		t.Run(ctx.Err().Error(), func(t *testing.T) {
+			recorder := &eventRecorder{}
+			app := New(Config{Logger: discardLogger()})
+			app.RegisterModules(&fakeModule{name: "user", recorder: recorder})
+			done := make(chan error, 1)
+			go func() { done <- app.Start(t.Context()) }()
+			waitForAppState(t, app, appStateRunning)
+
+			if err := app.Stop(ctx); err != nil && !errors.Is(err, ctx.Err()) {
+				t.Errorf("Stop() error = %v, want %v", err, ctx.Err())
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("Start() error = %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the application keeps running")
+			}
+			assertBefore(t, recorder.snapshot(), "stop module user", "close module user")
+		})
 	}
 }
 

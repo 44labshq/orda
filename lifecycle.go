@@ -96,8 +96,9 @@ func (a *App) Start(ctx context.Context) error {
 // It is safe to call concurrently and repeatedly. A deadline of the first Stop
 // context also limits the shutdown. Cancelling that context doesn't break the
 // shutdown off: like the contexts of later callers, it only controls how long
-// its caller waits. When terminal Finalizers are registered, their configured
-// reserve remains inside that deadline rather than extending it.
+// its caller waits. So the app also stops when the context has already ended.
+// When terminal Finalizers are registered, their configured reserve remains
+// inside that deadline rather than extending it.
 // If stopping fails or a runner remains active, shutdown aborts without closing
 // remaining resources. Subsequent Stop calls return the same shutdown result;
 // they do not retry cleanup. Callbacks must honor their contexts.
@@ -112,18 +113,13 @@ func (a *App) Stop(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("orda: stop context is nil")
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	if err := a.requestStop(ctx); err != nil {
 		return err
 	}
-	select {
-	case <-a.stopped:
-		return a.shutdownErr
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := waitForComponents(ctx, a.stopped, "shutdown"); err != nil {
+		return err
 	}
+	return a.shutdownErr
 }
 
 // requestStop makes the Start call shut down within the deadline of ctx, unless
