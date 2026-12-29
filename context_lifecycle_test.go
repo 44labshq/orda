@@ -703,6 +703,9 @@ func TestStopWithAnEndedContextStillStops(t *testing.T) {
 			}
 			select {
 			case err := <-done:
+				if ctx == expired && errors.Is(err, ErrShutdownIncomplete) {
+					return // it had no time to wait for the module
+				}
 				if err != nil {
 					t.Errorf("Start() error = %v", err)
 				}

@@ -94,9 +94,10 @@ func (a *App) Start(ctx context.Context) error {
 
 // Stop requests graceful shutdown and waits for the Start call to finish it.
 // It is safe to call concurrently and repeatedly. A deadline of the first Stop
-// context also limits the shutdown. Cancelling that context doesn't break the
-// shutdown off: like the contexts of later callers, it only controls how long
-// its caller waits. So the app also stops when the context has already ended.
+// context also limits the shutdown, and one that has passed leaves it no time.
+// Cancelling that context doesn't break the shutdown off: like the contexts of
+// later callers, it only controls how long its caller waits. So the app also
+// stops when the context was cancelled before the call.
 // When terminal Finalizers are registered, their configured reserve remains
 // inside that deadline rather than extending it.
 // If stopping fails or a runner remains active, shutdown aborts without closing
