@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -446,6 +447,54 @@ func TestStopCancelsRequestsHalfwayToItsDeadline(t *testing.T) {
 			}
 			if server != nil && request.Value(key{}) != "own" {
 				t.Error("the server's own BaseContext is lost")
+			}
+		})
+	}
+}
+
+// A handler that's blocked on a slow client doesn't notice that its context has
+// ended. Stop closes the connection then, and still waits for the handler.
+func TestStopClosesTheConnectionsOfSlowClients(t *testing.T) {
+	for name, handle := range map[string]http.HandlerFunc{
+		"client sends nothing": func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+		},
+		"client reads nothing": func(w http.ResponseWriter, _ *http.Request) {
+			for err := error(nil); err == nil; {
+				_, err = w.Write(make([]byte, 1<<20))
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			started := make(chan struct{})
+			var returned atomic.Bool
+			router := newTestRouter()
+			router.add(http.MethodPost, "/slow", func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				handle(w, r)
+				time.Sleep(100 * time.Millisecond)
+				returned.Store(true)
+			})
+			transport := New(router, Config{Addr: "127.0.0.1:0"})
+			serve(t, transport, testDeps())
+			conn, err := net.Dial("tcp", transport.Addr().String())
+			if err != nil {
+				t.Fatalf("Dial() error = %v", err)
+			}
+			defer conn.Close()
+			if _, err := io.WriteString(conn, "POST /slow HTTP/1.1\r\nHost: orda\r\nContent-Length: 1\r\n\r\n"); err != nil {
+				t.Fatalf("send the request: %v", err)
+			}
+			waitForSignal(t, started, "HTTP request")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := transport.Stop(ctx); err != nil {
+				t.Fatalf("Stop() error = %v, want a clean stop", err)
+			}
+			if !returned.Load() {
+				t.Error("Stop() returned while the handler was running")
 			}
 		})
 	}

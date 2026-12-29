@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/44labshq/orda"
 )
@@ -110,6 +112,33 @@ func cancellableRequests(server *http.Server) func() {
 		return ctx
 	}
 	return func() { cancel(errStopping) }
+}
+
+// countHandlers counts the requests that next is handling in running. It leaves
+// out upgrade requests, because their handlers may take over the connection, and
+// then Stop doesn't wait for them.
+func countHandlers(running *atomic.Int64, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isUpgrade(r) {
+			running.Add(1)
+			defer running.Add(-1)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// waitForHandlers returns once no handler is running, or when ctx ends.
+func waitForHandlers(ctx context.Context, running *atomic.Int64) error {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for running.Load() > 0 {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // newErrorLog routes net/http's own error messages, such as failed accepts

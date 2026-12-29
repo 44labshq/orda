@@ -33,6 +33,10 @@ const (
 	defaultIdleTimeout       = 2 * time.Minute
 	// defaultMaxBodyBytes matches gRPC's default maximum message size.
 	defaultMaxBodyBytes = 4 << 20
+
+	// cutOffDelay is how long a cancelled request has to end before Stop closes
+	// its connection.
+	cutOffDelay = time.Second
 )
 
 // Middleware wraps an HTTP handler.
@@ -61,8 +65,9 @@ type Middleware func(http.Handler) http.Handler
 // it. An error reporter that catches panics itself belongs on the router.
 //
 // When the application stops, requests have half of its shutdown time to
-// finish. The transport then cancels the contexts of those that still run, so
-// that a stream can't keep the application from closing its database.
+// finish. The transport then cancels the contexts of those that still run, and
+// closes their connections a second later, so that neither a stream nor a slow
+// client can keep the application from closing its database.
 //
 // It can't wait for a handler that takes over its connection, as one for
 // WebSockets does. It only cancels the context of that request, once the others
@@ -93,6 +98,7 @@ type Transport struct {
 	listener net.Listener // nil until Prepare succeeds
 	server   *http.Server
 	cancel   func() // cancels the contexts of the server's requests
+	handlers atomic.Int64
 	running  bool
 	stopping atomic.Bool
 	stopOnce sync.Once
@@ -163,6 +169,7 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 	handler = limitBody(cmp.Or(t.config.MaxBodyBytes, defaultMaxBodyBytes), handler)
 	handler = serveHealth(health, deps.Health, handler)
 	handler = recoverPanics(t.Name(), deps.Logger, handler)
+	handler = countHandlers(&t.handlers, handler)
 
 	addr := cmp.Or(t.config.Addr, defaultAddr)
 	listener, err := net.Listen("tcp", addr)
@@ -231,9 +238,10 @@ func (t *Transport) Run(context.Context) error {
 	return fmt.Errorf("http server: %w", err)
 }
 
-// Stop waits for the requests that are being served. It cancels the contexts of
-// those that still run halfway to ctx's deadline, and force-closes the server
-// when ctx ends. It is safe to call after Prepare even when Run never started.
+// Stop waits for the requests that are being served. Halfway to ctx's deadline,
+// it cancels the contexts of those that still run, and a second later it closes
+// their connections. It stops waiting for them when ctx ends. It is safe to call
+// after Prepare even when Run never started.
 func (t *Transport) Stop(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("http stop context is nil")
@@ -258,17 +266,30 @@ func (t *Transport) stop(ctx context.Context) error {
 		return closeListener(listener)
 	}
 
+	graceful := ctx
 	if deadline, ok := ctx.Deadline(); ok {
-		halfway := time.AfterFunc(time.Until(deadline)/2, func() {
+		half := time.Until(deadline) / 2
+		halfway := time.AfterFunc(half, func() {
 			logger.Warn("http connections are still open, cancelling their requests", "transport", t.Name())
 			cancelRequests()
 		})
 		defer halfway.Stop()
+		var cancel func()
+		graceful, cancel = context.WithTimeout(ctx, half+min(cutOffDelay, half/2))
+		defer cancel()
 	}
 	// Shutdown doesn't wait for a handler that took over its connection, such
 	// as a WebSocket's. This tells it to end.
 	defer cancelRequests()
-	if err := server.Shutdown(ctx); err != nil {
+	err := server.Shutdown(graceful)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		// A handler that reads from or writes to a slow client doesn't notice that
+		// its context has ended. It does notice a closed connection.
+		logger.Warn("http connections are still open, closing them", "transport", t.Name())
+		_ = server.Close()
+		err = waitForHandlers(ctx, &t.handlers)
+	}
+	if err != nil {
 		logger.Warn("http graceful shutdown failed, forcing close", "transport", t.Name(), "error", err)
 		err = fmt.Errorf("gracefully stop http server: %w", err)
 		if closeErr := server.Close(); closeErr != nil {
