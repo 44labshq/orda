@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -173,16 +174,92 @@ func TestPreparePreservesCustomServerSettings(t *testing.T) {
 	}
 }
 
-func TestServerWithACertificateServesHTTPS(t *testing.T) {
-	example := httptest.NewTLSServer(nil) // has a certificate, and a client that trusts it
+// newTLS returns a TLS config that has a certificate, and a client that trusts
+// it.
+func newTLS(t *testing.T, http2 bool) (*tls.Config, *http.Client) {
+	t.Helper()
+	example := httptest.NewUnstartedServer(nil)
+	example.EnableHTTP2 = http2
+	example.StartTLS()
 	t.Cleanup(example.Close)
-	certificate := func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &example.TLS.Certificates[0], nil }
+	client := example.Client()
+	client.Timeout = 2 * time.Second
+	return &tls.Config{Certificates: example.TLS.Certificates}, client
+}
+
+// HTTPS has the time limits and the error log of plain HTTP.
+func TestTLSServesHTTPS(t *testing.T) {
+	config, client := newTLS(t, true)
+	router := newTestRouter()
+	router.Get("/", func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, r.Proto) })
+	logger := &recordingLogger{}
+	deps := testDeps()
+	deps.Logger = slog.New(logger)
+	transport := New(router, Config{Addr: "127.0.0.1:0", TLS: config})
+	serve(t, transport, deps)
+	url := "https://" + transport.Addr().String()
+
+	response, err := client.Get(url)
+	if err != nil {
+		t.Fatalf("HTTPS request error = %v", err)
+	}
+	defer response.Body.Close()
+	if body, _ := io.ReadAll(response.Body); string(body) != "HTTP/2.0" {
+		t.Errorf("the handler saw a request over %s, want HTTP/2.0", body)
+	}
+	server := transport.server
+	limits := []time.Duration{server.ReadHeaderTimeout, server.ReadTimeout, server.IdleTimeout, server.WriteTimeout}
+	if want := []time.Duration{defaultReadHeaderTimeout, defaultReadTimeout, defaultIdleTimeout, 0}; !slices.Equal(limits, want) {
+		t.Errorf("time limits = %v, want those of plain HTTP: %v", limits, want)
+	}
+	if len(config.NextProtos) != 0 {
+		t.Errorf("the caller's TLS config was changed: NextProtos = %v", config.NextProtos)
+	}
+
+	if response, err := (&http.Client{Timeout: 2 * time.Second}).Get(url); err == nil {
+		_ = response.Body.Close()
+		t.Fatal("a client that doesn't trust the certificate got an answer")
+	}
+	waitForLog(t, logger, "http server error")
+	if entry := logger.find("http server error")[0]; !strings.Contains(fmt.Sprint(entry.args["error"]), "TLS handshake error") {
+		t.Errorf("http server error log = %+v, want the failed handshake", entry)
+	}
+}
+
+func TestPrepareRejectsInvalidTLS(t *testing.T) {
+	valid, _ := newTLS(t, false)
+	for _, tt := range []struct {
+		name   string
+		config Config
+		want   string
+	}{
+		// Serving plain HTTP instead would be worse than not starting.
+		{"no certificate", Config{TLS: &tls.Config{}}, "requires a certificate"},
+		{"own server too", Config{TLS: valid, Server: &http.Server{}}, "Server or TLS, not both"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			module := &testModule{}
+			tt.config.Addr = "127.0.0.1:0"
+			err := New(newTestRouter(), tt.config).Prepare(context.Background(), testDeps(module))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Prepare() error = %v, want %q", err, tt.want)
+			}
+			if module.registrations != 0 {
+				t.Error("routes were registered in spite of the invalid TLS config")
+			}
+		})
+	}
+}
+
+func TestServerWithACertificateServesHTTPS(t *testing.T) {
+	valid, client := newTLS(t, false)
+	certificate := func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &valid.Certificates[0], nil }
 	for _, tt := range []struct {
 		name   string
 		config *tls.Config
 		scheme string
 	}{
-		{"certificate", &tls.Config{Certificates: example.TLS.Certificates}, "https"},
+		{"certificate", valid, "https"},
 		{"certificate function", &tls.Config{GetCertificate: certificate}, "https"},
 		{"no certificate", &tls.Config{NextProtos: []string{"h2"}}, "http"},
 	} {
@@ -192,7 +269,7 @@ func TestServerWithACertificateServesHTTPS(t *testing.T) {
 			transport := New(router, Config{Addr: "127.0.0.1:0", Server: &http.Server{TLSConfig: tt.config}})
 			serve(t, transport, testDeps())
 
-			response, err := example.Client().Get(tt.scheme + "://" + transport.Addr().String())
+			response, err := client.Get(tt.scheme + "://" + transport.Addr().String())
 			if err != nil {
 				t.Fatalf("%s request error = %v", tt.scheme, err)
 			}
@@ -983,42 +1060,56 @@ func TestCustomServerStillRecoversAndLimitsBodies(t *testing.T) {
 // ReadTimeout bounds reading the request, not the handler: net/http clears
 // the deadline once the body is read. Streaming handlers rely on that.
 func TestReadTimeoutDoesNotCancelLongHandlers(t *testing.T) {
-	router := newTestRouter()
-	slow := func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		select {
-		case <-r.Context().Done():
-			w.WriteHeader(http.StatusServiceUnavailable)
-		case <-time.After(300 * time.Millisecond):
-			_, _ = w.Write([]byte("ok"))
-		}
-	}
-	router.Get("/slow", slow)
-	router.add(http.MethodPost, "/slow", slow)
-	transport := New(router, Config{Addr: "127.0.0.1:0"})
-	if err := transport.Prepare(context.Background(), testDeps()); err != nil {
-		t.Fatalf("Prepare() error = %v", err)
-	}
-	transport.server.ReadTimeout = 50 * time.Millisecond
-	runDone := make(chan error, 1)
-	go func() { runDone <- transport.Run(context.Background()) }()
-	t.Cleanup(func() {
-		_ = transport.Stop(context.Background())
-		<-runDone
-	})
+	config, client := newTLS(t, false)
+	configHTTP2, clientHTTP2 := newTLS(t, true)
+	for _, tt := range []struct {
+		scheme, proto string
+		config        *tls.Config
+		client        *http.Client
+	}{
+		{"http", "HTTP/1.1", nil, &http.Client{Timeout: 2 * time.Second}},
+		{"https", "HTTP/1.1", config, client},
+		{"https", "HTTP/2.0", configHTTP2, clientHTTP2},
+	} {
+		t.Run(tt.scheme+" "+tt.proto, func(t *testing.T) {
+			t.Parallel()
+			router := newTestRouter()
+			slow := func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				select {
+				case <-r.Context().Done():
+					w.WriteHeader(http.StatusServiceUnavailable)
+				case <-time.After(400 * time.Millisecond):
+					_, _ = w.Write([]byte(r.Proto))
+				}
+			}
+			router.Get("/slow", slow)
+			router.add(http.MethodPost, "/slow", slow)
+			transport := New(router, Config{Addr: "127.0.0.1:0", TLS: tt.config})
+			if err := transport.Prepare(context.Background(), testDeps()); err != nil {
+				t.Fatalf("Prepare() error = %v", err)
+			}
+			transport.server.ReadTimeout = 250 * time.Millisecond // also the limit of the TLS handshake
+			runDone := make(chan error, 1)
+			go func() { runDone <- transport.Run(context.Background()) }()
+			t.Cleanup(func() {
+				_ = transport.Stop(context.Background())
+				<-runDone
+			})
 
-	client := &http.Client{Timeout: 2 * time.Second}
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		request, _ := http.NewRequest(method, "http://"+transport.Addr().String()+"/slow", strings.NewReader("body"))
-		response, err := client.Do(request)
-		if err != nil {
-			t.Fatalf("%s /slow error = %v", method, err)
-		}
-		body, _ := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if response.StatusCode != http.StatusOK || string(body) != "ok" {
-			t.Fatalf("%s /slow = %d %q, want 200 ok after the read timeout", method, response.StatusCode, body)
-		}
+			for _, method := range []string{http.MethodGet, http.MethodPost} {
+				request, _ := http.NewRequest(method, tt.scheme+"://"+transport.Addr().String()+"/slow", strings.NewReader("body"))
+				response, err := tt.client.Do(request)
+				if err != nil {
+					t.Fatalf("%s /slow error = %v", method, err)
+				}
+				body, _ := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if response.StatusCode != http.StatusOK || string(body) != tt.proto {
+					t.Fatalf("%s /slow = %d %q, want 200 %s after the read timeout", method, response.StatusCode, body, tt.proto)
+				}
+			}
+		})
 	}
 }
 

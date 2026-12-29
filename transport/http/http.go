@@ -58,9 +58,10 @@ type Middleware func(http.Handler) http.Handler
 //
 // When Server is provided, the transport owns its lifecycle, sets its Addr and
 // Handler, and leaves all other settings unchanged. It serves HTTPS if
-// Server.TLSConfig has a certificate, and plain HTTP otherwise. Set the time
-// limits above on it too: net/http has none of its own, and then a client that
-// never finishes its request keeps its connection forever.
+// Server.TLSConfig has a certificate, and plain HTTP otherwise; setting TLS as
+// well is an error. Set the time limits above on it too: net/http has none of
+// its own, and then a client that never finishes its request keeps its
+// connection forever.
 //
 // Whichever server is used, every request passes through panic recovery and
 // the MaxBodyBytes limit. A panicking handler is logged with its stack and
@@ -87,6 +88,9 @@ type Config struct {
 	Addr       string
 	Server     *http.Server
 	Middleware []Middleware
+	// TLS makes the transport serve HTTPS, which includes HTTP/2. It needs a
+	// certificate, in Certificates or from GetCertificate.
+	TLS *tls.Config
 	// Health configures the liveness and readiness endpoints.
 	Health HealthConfig
 	// MaxBodyBytes limits request bodies. Zero means 4 MiB and a negative
@@ -152,6 +156,14 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 	if deps.Logger == nil {
 		return errors.New("http transport requires a logger")
 	}
+	if t.config.TLS != nil {
+		if t.config.Server != nil {
+			return errors.New("http transport accepts Server or TLS, not both; set Server.TLSConfig instead")
+		}
+		if !hasCertificate(t.config.TLS) {
+			return errors.New("http transport requires a certificate in TLS")
+		}
+	}
 	health := t.config.Health.withDefaults()
 	if err := health.validate(); err != nil {
 		return err
@@ -201,6 +213,7 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 	server := t.config.Server
 	if server == nil {
 		server = &http.Server{
+			TLSConfig:         t.config.TLS.Clone(), // Go 1.26 changes it
 			ReadHeaderTimeout: defaultReadHeaderTimeout,
 			ReadTimeout:       defaultReadTimeout,
 			IdleTimeout:       defaultIdleTimeout,
