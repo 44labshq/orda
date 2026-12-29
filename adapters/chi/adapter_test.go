@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -291,5 +292,24 @@ func TestTransportServesHealthBesideCatchAllRoute(t *testing.T) {
 		if response.StatusCode != want {
 			t.Errorf("GET %s = %d, want %d", path, response.StatusCode, want)
 		}
+	}
+}
+
+// The transport deletes the temporary files of the form that it finds in its
+// own request, and Chi's handlers get a copy.
+func TestServeHTTPHandsBackTheFormOfAnUpload(t *testing.T) {
+	router := chi.NewRouter()
+	var parsed *multipart.Form
+	router.Post("/upload", func(_ http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 10); err != nil {
+			t.Errorf("ParseMultipartForm() error = %v", err)
+		}
+		parsed = r.MultipartForm
+	})
+	request := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader("--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nb\r\n--x--\r\n"))
+	request.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	NewAdapter(router).ServeHTTP(httptest.NewRecorder(), request)
+	if parsed == nil || request.MultipartForm != parsed {
+		t.Errorf("the request has form %p, want the handler's, %p", request.MultipartForm, parsed)
 	}
 }

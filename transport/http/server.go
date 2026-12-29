@@ -87,6 +87,20 @@ func limitBody(limit int64, next http.Handler) http.Handler {
 	})
 }
 
+// removeUploads deletes the temporary files of a multipart form once next has
+// returned. net/http deletes only those of the request it created, and limitBody
+// passes on a copy, as most middleware does.
+func removeUploads(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
 // lingerAfterReply makes net/http wait before it closes the connection of a
 // client that's still sending its body, because closing at once can destroy the
 // answer before the client reads it. net/http does so for a body that passed the

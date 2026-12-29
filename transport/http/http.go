@@ -177,7 +177,7 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 
 	// Panics are recovered on both sides of the middleware: inside, so that it
 	// sees the 500, and outside, for its own.
-	handler := recoverPanics(t.Name(), deps.Logger, t.adapter)
+	handler := recoverPanics(t.Name(), deps.Logger, removeUploads(t.adapter))
 	for i, middleware := range slices.Backward(t.config.Middleware) {
 		if middleware == nil {
 			return fmt.Errorf("http middleware %d is nil", i)

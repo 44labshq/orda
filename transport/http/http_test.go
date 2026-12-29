@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -908,6 +910,59 @@ func TestRequestBodyLimit(t *testing.T) {
 				t.Fatalf("read error = %v, want MaxBytesError: %t", readErr, tt.wantReadErr)
 			}
 		})
+	}
+}
+
+// Files that are too large for memory used to stay on the disk, because
+// net/http doesn't see the form of a copy of its request.
+func TestTemporaryFilesOfUploadsAreDeleted(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	files := func() int {
+		entries, err := os.ReadDir(temp)
+		if err != nil {
+			t.Error(err)
+		}
+		return len(entries)
+	}
+	router := newTestRouter()
+	parse := func(r *http.Request) {
+		if err := r.ParseMultipartForm(1); err != nil {
+			t.Errorf("ParseMultipartForm() error = %v", err)
+		}
+		if files() == 0 {
+			t.Error("the file isn't on the disk, so the test shows nothing")
+		}
+	}
+	router.add(http.MethodPost, "/upload", func(_ http.ResponseWriter, r *http.Request) { parse(r) })
+	router.add(http.MethodPost, "/panic", func(_ http.ResponseWriter, r *http.Request) { parse(r); panic("boom") })
+	copying := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(w, r.WithContext(r.Context())) })
+	}
+	baseURL := serve(t, New(router, Config{Addr: "127.0.0.1:0", Middleware: []Middleware{copying}}), testDeps())
+
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	file, err := form.CreateFormFile("file", "large.txt")
+	if err == nil {
+		_, err = io.WriteString(file, "larger than a byte")
+	}
+	if err := errors.Join(err, form.Close()); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	for path, want := range map[string]int{"/upload": http.StatusOK, "/panic": http.StatusInternalServerError} {
+		response, err := client.Post(baseURL+path, form.FormDataContentType(), bytes.NewReader(body.Bytes()))
+		if err != nil {
+			t.Fatalf("POST %s error = %v", path, err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != want {
+			t.Errorf("POST %s = %d, want %d", path, response.StatusCode, want)
+		}
+		if left := files(); left != 0 {
+			t.Errorf("POST %s left %d files behind", path, left)
+		}
 	}
 }
 
