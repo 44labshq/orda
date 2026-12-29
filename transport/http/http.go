@@ -46,14 +46,21 @@ type Middleware func(http.Handler) http.Handler
 //
 // A framework-created server allows 5 seconds to read request headers, 60
 // seconds to read a whole request and 2 minutes of idle keep-alive, and writes
-// net/http's own errors to the application logger. It sets no WriteTimeout,
-// which would cut streaming responses short. A handler that streams a long
+// net/http's own errors to the application logger. A handler that streams a long
 // request body can lift its read deadline with
 // http.NewResponseController(w).SetReadDeadline(time.Time{}).
 //
+// It sets no WriteTimeout, which would cut streaming responses short. So a
+// client that stops reading a long response keeps its handler waiting until the
+// application stops, unless the handler gives each write a deadline with
+// http.NewResponseController(w).SetWriteDeadline. Lift it again after the write:
+// it also ends a stream that has nothing to send when it passes.
+//
 // When Server is provided, the transport owns its lifecycle, sets its Addr and
 // Handler, and leaves all other settings unchanged. It serves HTTPS if
-// Server.TLSConfig has a certificate, and plain HTTP otherwise.
+// Server.TLSConfig has a certificate, and plain HTTP otherwise. Set the time
+// limits above on it too: net/http has none of its own, and then a client that
+// never finishes its request keeps its connection forever.
 //
 // Whichever server is used, every request passes through panic recovery and
 // the MaxBodyBytes limit. A panicking handler is logged with its stack and
@@ -72,7 +79,9 @@ type Middleware func(http.Handler) http.Handler
 // It can't wait for a handler that takes over its connection, as one for
 // WebSockets does. It only cancels the context of that request, once the others
 // are done. So the module has to close these connections in its own Stop, and
-// wait there for the handlers to return: the database is still open then.
+// wait there for the handlers to return: the database is still open then. Some
+// WebSocket libraries hang up when their context ends. To say goodbye first,
+// give them context.WithoutCancel(r.Context()).
 type Config struct {
 	Name       string
 	Addr       string
