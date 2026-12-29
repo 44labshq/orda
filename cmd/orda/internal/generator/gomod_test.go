@@ -68,7 +68,7 @@ tool example.com/lib/cmd/tool
 	if err := DecoupleModule(&summary, "user", "example.com/app", DecoupleConfig{ModulePath: "example.com/user-service", Port: ":8081", Transport: "http", Router: routerChi}); err != nil {
 		t.Fatal(err)
 	}
-	if want := "  2. go work use microservices/user && cd microservices/user && go mod tidy"; !strings.Contains(summary.String(), want) {
+	if want := "  2. Build it:\n       go work use microservices/user\n       cd microservices/user\n       go mod tidy\n"; !strings.Contains(filepath.ToSlash(summary.String()), want) {
 		t.Errorf("summary missing %q:\n%s", want, summary.String())
 	}
 	for path, want := range map[string]string{

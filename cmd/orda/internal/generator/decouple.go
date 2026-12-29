@@ -277,11 +277,12 @@ func (p *decoupledProject) report(w io.Writer) {
 	if len(missing) > 0 {
 		steps = append(steps, "Add what the lines listed above use to the stand-ins, or change those lines.")
 	}
-	build := fmt.Sprintf("cd %s && go mod tidy && go build ./...", p.Output)
+	// The PowerShell that comes with Windows doesn't know &&.
+	build := []string{"Build it:", "cd " + p.Output, "go mod tidy", "go build ./..."}
 	if inWorkspace() {
-		build = fmt.Sprintf("go work use %s && %s", p.Output, build)
+		build = slices.Insert(build, 1, "go work use "+p.Output)
 	}
-	steps = append(steps, build)
+	steps = append(steps, strings.Join(build, "\n       "))
 	fmt.Fprintf(w, "Next steps:\n\n")
 	for i, step := range steps {
 		fmt.Fprintf(w, "  %d. %s\n", i+1, step)
