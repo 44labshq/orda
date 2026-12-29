@@ -21,7 +21,8 @@ tmp_dir = "tmp"
   exclude_dir = ["tmp", "vendor", "testdata"]
   include_ext = ["env", "go", "html", "json", "sql", "tmpl", "toml", "tpl", "yaml", "yml"]
   # Air interrupts the app, then waits up to kill_delay for it to exit:
-  # orda's 30-second shutdown budget, plus a margin.
+  # orda's 30-second shutdown budget, plus a margin. On Windows, Air ends the
+  # app at once, so a module's Stop may not finish there.
   kill_delay = "35s"
   send_interrupt = true
   stop_on_error = true
