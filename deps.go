@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import "log/slog"
 
@@ -6,7 +6,7 @@ import "log/slog"
 //
 // Infrastructure (DB, broker, cache, config) is not hardcoded here — register
 // those as services via app.RegisterService() and retrieve them with
-// fw.GetService[T](deps.Services) inside your module. A module can resolve
+// orda.GetService[T](deps.Services) inside your module. A module can resolve
 // application services, its own services, and services owned by modules it
 // directly imports.
 type Deps struct {

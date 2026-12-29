@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import (
 	"context"
@@ -195,7 +195,7 @@ func TestPanicBeforeRegisterIsReturned(t *testing.T) {
 
 	err := app.Start(t.Context())
 	var panicErr *PanicError
-	if !errors.As(err, &panicErr) || err.Error() != "fw: panic: boom" {
+	if !errors.As(err, &panicErr) || err.Error() != "orda: panic: boom" {
 		t.Fatalf("Start() error = %v, want the panic", err)
 	}
 	if events := recorder.snapshot(); !slices.Equal(events, []string{"close service postgres"}) {

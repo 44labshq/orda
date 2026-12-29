@@ -17,10 +17,10 @@ jobs:
     name: CI
     uses: ./.github/workflows/ci.yml
 
-  # CI builds these modules against the checkout's fw. Users get the released
-  # fw that they require.
+  # CI builds these modules against the checkout's orda. Users get the released
+  # orda that they require.
   modules:
-    name: Released fw in ${{ matrix.directory }}
+    name: Released orda in ${{ matrix.directory }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -34,12 +34,12 @@ jobs:
           go-version-file: ${{ matrix.directory }}/go.mod
           cache: false
 
-      - name: Test with the released fw
+      - name: Test with the released orda
         working-directory: ${{ matrix.directory }}
         run: |
-          fw=$(cd ../.. && go list -m)
-          go mod edit -dropreplace="$fw"
-          go mod download "$fw"
+          orda=$(cd ../.. && go list -m)
+          go mod edit -dropreplace="$orda"
+          go mod download "$orda"
           go vet ./...
           go test -race ./...
 
@@ -51,7 +51,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: cmd/fw/go.mod
+          go-version-file: cmd/orda/go.mod
           cache: false
 
       - name: Install protoc
@@ -61,18 +61,18 @@ jobs:
 
       - name: Install the CLI
         run: |
-          cli=$(cd cmd/fw && go list -m)
+          cli=$(cd cmd/orda && go list -m)
           go install "$cli@$TAG"
-          fw version
-          test "$(fw version)" = "fw $TAG"
+          orda version
+          test "$(orda version)" = "orda $TAG"
 
       - name: Create a project and test it
         run: |
           cd "$RUNNER_TEMP"
-          fw new shop --module example.com/shop
+          orda new shop --module example.com/shop
           cd shop
-          fw gen module user
-          fw gen module chat --transport grpc
+          orda gen module user
+          orda gen module chat --transport grpc
           go mod tidy
           go vet ./...
           go test -race ./...
@@ -93,4 +93,4 @@ jobs:
         run: |
           # On its own, GitHub can start the list at another module's tag.
           last=$(gh release list --exclude-pre-releases --json tagName --jq 'map(.tagName | select(startswith("v")))[0]')
-          gh release create "$TAG" --verify-tag --title "fw $TAG" --generate-notes --notes-start-tag "$last" --prerelease="$PRERELEASE"
+          gh release create "$TAG" --verify-tag --title "orda $TAG" --generate-notes --notes-start-tag "$last" --prerelease="$PRERELEASE"

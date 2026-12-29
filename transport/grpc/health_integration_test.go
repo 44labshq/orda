@@ -1,4 +1,4 @@
-package fwgrpc
+package ordagrpc
 
 import (
 	"context"
@@ -9,18 +9,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charlesonunze/fw"
-	fwhttp "github.com/charlesonunze/fw/transport/http"
+	"github.com/44labshq/orda"
+	ordahttp "github.com/44labshq/orda/transport/http"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	grpc_health_v1 "google.golang.org/grpc/health/grpc_health_v1"
 )
 
-// muxAdapter is the smallest fwhttp.Adapter: modules add no routes, and the
+// muxAdapter is the smallest ordahttp.Adapter: modules add no routes, and the
 // transport serves the health endpoints itself.
 type muxAdapter struct{ *http.ServeMux }
 
-func (muxAdapter) RegisterModules([]fw.Module) error { return nil }
+func (muxAdapter) RegisterModules([]orda.Module) error { return nil }
 
 // readiness is the part of the HTTP readiness body this test reads.
 type readiness struct {
@@ -39,14 +39,14 @@ func (s *healthProbeService) Health(ctx context.Context) error { return s.check(
 func (*healthProbeService) Close() error                       { return nil }
 
 func TestReadinessIsolationAcrossTransports(t *testing.T) {
-	httpTransport := fwhttp.New(muxAdapter{http.NewServeMux()}, fwhttp.Config{
+	httpTransport := ordahttp.New(muxAdapter{http.NewServeMux()}, ordahttp.Config{
 		Addr:   "127.0.0.1:0",
-		Health: fwhttp.HealthConfig{ShowDetails: true},
+		Health: ordahttp.HealthConfig{ShowDetails: true},
 	})
 	grpcTransport := New(Config{Addr: "127.0.0.1:0"})
-	app := fw.New(fw.Config{
+	app := orda.New(orda.Config{
 		Logger:     testLogger(),
-		Transports: []fw.Transport{httpTransport, grpcTransport},
+		Transports: []orda.Transport{httpTransport, grpcTransport},
 	})
 	var slowCache, failedPostgres atomic.Bool
 	cache := &healthProbeService{name: "cache", check: func(ctx context.Context) error {
@@ -61,7 +61,7 @@ func TestReadinessIsolationAcrossTransports(t *testing.T) {
 		}
 		return ctx.Err()
 	}}
-	if err := app.RegisterService(cache, fw.OptionalReadiness()); err != nil {
+	if err := app.RegisterService(cache, orda.OptionalReadiness()); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.RegisterService(postgres); err != nil {

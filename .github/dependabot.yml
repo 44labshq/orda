@@ -2,7 +2,7 @@ version: 2
 updates:
   - package-ecosystem: gomod
     # The root module requires nothing.
-    directories: [/transport/grpc, /cmd/fw, /adapters/chi, /adapters/gin]
+    directories: [/transport/grpc, /cmd/orda, /adapters/chi, /adapters/gin]
     schedule:
       interval: weekly
     commit-message:
@@ -12,7 +12,7 @@ updates:
         patterns: ['*']
     ignore:
       # Each release sets this version in every module.
-      - dependency-name: github.com/charlesonunze/fw
+      - dependency-name: github.com/44labshq/orda
 
   - package-ecosystem: github-actions
     directory: /

@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import (
 	"errors"
@@ -39,7 +39,7 @@ func As[T any]() RegistrationOption {
 	target := reflect.TypeFor[T]()
 	return registrationOption(func(registration *serviceRegistration) error {
 		if target.Kind() != reflect.Interface {
-			return fmt.Errorf("fw.As[%v] requires an interface type", target)
+			return fmt.Errorf("orda.As[%v] requires an interface type", target)
 		}
 		if slices.Contains(registration.aliases, target) {
 			return fmt.Errorf("provider type %v exposed more than once", target)
@@ -51,8 +51,8 @@ func As[T any]() RegistrationOption {
 
 // DependsOn declares an application service lifecycle dependency on the service
 // exposed through interface T. Dependencies are validated when the application
-// starts, so registration order does not matter. During shutdown, fw calls Stop
-// and Close on dependents before their dependencies.
+// starts, so registration order does not matter. During shutdown, orda calls
+// Stop and Close on dependents before their dependencies.
 //
 // DependsOn does not inject values or sequence Runner readiness. Services must
 // still receive dependencies through ordinary Go constructors and be ready for
@@ -66,7 +66,7 @@ func DependsOn[T any]() RegistrationOption {
 	target := reflect.TypeFor[T]()
 	return registrationOption(func(registration *serviceRegistration) error {
 		if target.Kind() != reflect.Interface {
-			return fmt.Errorf("fw.DependsOn[%v] requires an interface type", target)
+			return fmt.Errorf("orda.DependsOn[%v] requires an interface type", target)
 		}
 		if slices.Contains(registration.dependencies, target) {
 			return fmt.Errorf("dependency type %v declared more than once", target)
@@ -161,10 +161,10 @@ func (r *ServiceRegistry) Register(svc Service, options ...RegistrationOption) e
 		return err
 	}
 	if len(registration.dependencies) > 0 {
-		return errors.New("fw.DependsOn is only valid with App.RegisterService; use Module.Imports for module dependencies")
+		return errors.New("orda.DependsOn is only valid with App.RegisterService; use Module.Imports for module dependencies")
 	}
 	if registration.optionalReadiness {
-		return errors.New("fw.OptionalReadiness is only valid with App.RegisterService")
+		return errors.New("orda.OptionalReadiness is only valid with App.RegisterService")
 	}
 	return r.register(svc, registration)
 }
@@ -264,7 +264,7 @@ func (r *ServiceRegistry) lookup(target reflect.Type) (Service, error) {
 		return service, nil
 	case len(names) > 1:
 		return nil, fmt.Errorf(
-			"provider type %v is ambiguous across services %s; expose distinct interfaces with fw.As",
+			"provider type %v is ambiguous across services %s; expose distinct interfaces with orda.As",
 			target,
 			strings.Join(names, ", "),
 		)

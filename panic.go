@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import (
 	"context"
@@ -8,11 +8,11 @@ import (
 	"time"
 )
 
-// PanicError replaces a panic that fw recovered from application code it
-// called, such as a lifecycle hook, runner or health check. fw logs the stack
+// PanicError replaces a panic that orda recovered from application code it
+// called, such as a lifecycle hook, runner or health check. orda logs the stack
 // when it recovers the panic, then handles the PanicError like an error
 // returned by that code. Panics in goroutines that application code starts
-// itself cannot be recovered by fw.
+// itself cannot be recovered by orda.
 type PanicError struct {
 	// Value is the value passed to panic.
 	Value any
@@ -47,7 +47,7 @@ func callSafely(fn func() error) (err error) {
 	return fn()
 }
 
-// errHookRunning means that fw stopped waiting for a hook.
+// errHookRunning means that orda stopped waiting for a hook.
 var errHookRunning = errors.New("still running after its context ended")
 
 // errHookExited means that a hook ended its goroutine instead of returning.

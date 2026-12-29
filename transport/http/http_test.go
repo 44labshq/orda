@@ -1,4 +1,4 @@
-package fwhttp
+package ordahttp
 
 import (
 	"bufio"
@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charlesonunze/fw"
+	"github.com/44labshq/orda"
 )
 
 // testLogger returns a logger that drops everything.
@@ -58,7 +58,7 @@ func (r *testRouter) add(method, path string, handler http.HandlerFunc) {
 }
 
 func (r *testRouter) Get(path string, handler http.HandlerFunc) { r.add(http.MethodGet, path, handler) }
-func (r *testRouter) RegisterModules(modules []fw.Module) error {
+func (r *testRouter) RegisterModules(modules []orda.Module) error {
 	return RegisterModules(modules, r)
 }
 
@@ -76,20 +76,20 @@ type testModule struct {
 	registrations int
 }
 
-func (*testModule) Name() fw.ModuleName                  { return "todo" }
-func (*testModule) Imports() []fw.ModuleName             { return nil }
-func (*testModule) Register(*fw.Deps) error              { return nil }
-func (*testModule) Init(context.Context, *fw.Deps) error { return nil }
-func (*testModule) Health(context.Context) error         { return nil }
-func (*testModule) Close() error                         { return nil }
-func (m *testModule) RegisterRoutes(*testRouter)         { m.registrations++ }
+func (*testModule) Name() orda.ModuleName                  { return "todo" }
+func (*testModule) Imports() []orda.ModuleName             { return nil }
+func (*testModule) Register(*orda.Deps) error              { return nil }
+func (*testModule) Init(context.Context, *orda.Deps) error { return nil }
+func (*testModule) Health(context.Context) error           { return nil }
+func (*testModule) Close() error                           { return nil }
+func (m *testModule) RegisterRoutes(*testRouter)           { m.registrations++ }
 
-func testDeps(modules ...fw.Module) fw.TransportDeps {
-	return fw.TransportDeps{
+func testDeps(modules ...orda.Module) orda.TransportDeps {
+	return orda.TransportDeps{
 		Modules: modules,
 		Logger:  testLogger(),
-		Health: func(context.Context) fw.HealthReport {
-			return fw.HealthReport{Healthy: true, Modules: map[string]bool{}}
+		Health: func(context.Context) orda.HealthReport {
+			return orda.HealthReport{Healthy: true, Modules: map[string]bool{}}
 		},
 	}
 }
@@ -296,8 +296,8 @@ func TestHealthEndpointsExposeOnlySanitizedStatus(t *testing.T) {
 	router := newTestRouter()
 	transport := New(router, Config{Addr: "127.0.0.1:0", Health: HealthConfig{ShowDetails: true}})
 	deps := testDeps()
-	deps.Health = func(context.Context) fw.HealthReport {
-		return fw.HealthReport{
+	deps.Health = func(context.Context) orda.HealthReport {
+		return orda.HealthReport{
 			Healthy:  false,
 			Modules:  map[string]bool{"user": false},
 			Services: map[string]bool{"postgres": false},
@@ -343,8 +343,8 @@ func TestHealthEndpointsExposeOnlySanitizedStatus(t *testing.T) {
 }
 
 func TestReadinessEndpointReportsOptionalFailureAsDegraded(t *testing.T) {
-	handler := readinessHandler(func(context.Context) fw.HealthReport {
-		return fw.HealthReport{
+	handler := readinessHandler(func(context.Context) orda.HealthReport {
+		return orda.HealthReport{
 			Healthy:  true,
 			Degraded: true,
 			Modules:  map[string]bool{"todo": true},
@@ -604,7 +604,7 @@ func (l *recordingLogger) find(msg string) []logEntry {
 
 // serve prepares and runs transport and returns its base URL. The transport
 // stops when the test ends.
-func serve(t *testing.T, transport *Transport, deps fw.TransportDeps) string {
+func serve(t *testing.T, transport *Transport, deps orda.TransportDeps) string {
 	t.Helper()
 	if err := transport.Prepare(context.Background(), deps); err != nil {
 		t.Fatalf("Prepare() error = %v", err)
@@ -650,7 +650,7 @@ func TestHandlerPanicReturns500AndServerKeepsServing(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("recovered panic logs = %+v, want 1", entries)
 	}
-	var panicErr *fw.PanicError
+	var panicErr *orda.PanicError
 	err, _ = entries[0].args["error"].(error)
 	if entries[0].level != "error" || entries[0].args["method"] != http.MethodGet || entries[0].args["path"] != "/panic" ||
 		!errors.As(err, &panicErr) || !strings.Contains(fmt.Sprint(entries[0].args["stack"]), "http_test.go") {
@@ -792,7 +792,7 @@ func TestBodyThatIsTooLargeIsNotAskedFor(t *testing.T) {
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	_, _ = fmt.Fprint(conn, "POST /upload HTTP/1.1\r\nHost: fw\r\nContent-Length: 17\r\nExpect: 100-continue\r\n\r\n")
+	_, _ = fmt.Fprint(conn, "POST /upload HTTP/1.1\r\nHost: orda\r\nContent-Length: 17\r\nExpect: 100-continue\r\n\r\n")
 	status, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil || !strings.Contains(status, "413") {
 		t.Fatalf("answer = %q, %v; want 413 instead of 100 Continue", status, err)
@@ -952,7 +952,7 @@ func TestReadTimeoutDoesNotCancelLongHandlers(t *testing.T) {
 }
 
 // prepareHandler prepares transport and returns its whole handler chain.
-func prepareHandler(t *testing.T, transport *Transport, deps fw.TransportDeps) http.Handler {
+func prepareHandler(t *testing.T, transport *Transport, deps orda.TransportDeps) http.Handler {
 	t.Helper()
 	if err := transport.Prepare(context.Background(), deps); err != nil {
 		t.Fatalf("Prepare() error = %v", err)
@@ -1035,20 +1035,20 @@ func TestPrepareRejectsInvalidHealthPaths(t *testing.T) {
 func TestReadinessBodyHidesDetailsByDefault(t *testing.T) {
 	tests := []struct {
 		name       string
-		report     fw.HealthReport
+		report     orda.HealthReport
 		wantStatus int
 		wantBody   string
 	}{
-		{name: "ready", report: fw.HealthReport{Healthy: true}, wantStatus: http.StatusOK, wantBody: `{"status":"ok"}`},
-		{name: "degraded", report: fw.HealthReport{Healthy: true, Degraded: true}, wantStatus: http.StatusOK, wantBody: `{"status":"degraded"}`},
-		{name: "unready", report: fw.HealthReport{}, wantStatus: http.StatusServiceUnavailable, wantBody: `{"status":"degraded"}`},
+		{name: "ready", report: orda.HealthReport{Healthy: true}, wantStatus: http.StatusOK, wantBody: `{"status":"ok"}`},
+		{name: "degraded", report: orda.HealthReport{Healthy: true, Degraded: true}, wantStatus: http.StatusOK, wantBody: `{"status":"degraded"}`},
+		{name: "unready", report: orda.HealthReport{}, wantStatus: http.StatusServiceUnavailable, wantBody: `{"status":"degraded"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.report.Modules = map[string]bool{"user": tt.report.Healthy}
 			tt.report.Services = map[string]bool{"postgres": !tt.report.Degraded}
 			deps := testDeps()
-			deps.Health = func(context.Context) fw.HealthReport { return tt.report }
+			deps.Health = func(context.Context) orda.HealthReport { return tt.report }
 			handler := prepareHandler(t, New(newTestRouter(), Config{Addr: "127.0.0.1:0"}), deps)
 
 			response := serveRequest(handler, http.MethodGet, "/health/ready")
@@ -1091,7 +1091,7 @@ func TestPrepareRejectsRoutesShadowedByHealthEndpoints(t *testing.T) {
 	transport := New(router, Config{Addr: "127.0.0.1:0"})
 
 	err := transport.Prepare(context.Background(), testDeps())
-	want := "http route POST /health/ready conflicts with the readiness endpoint; move the route or set fwhttp.Config.Health.ReadyPath"
+	want := "http route POST /health/ready conflicts with the readiness endpoint; move the route or set ordahttp.Config.Health.ReadyPath"
 	if err == nil || err.Error() != want {
 		t.Fatalf("Prepare() error = %v, want %q", err, want)
 	}

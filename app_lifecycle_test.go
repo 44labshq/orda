@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import (
 	"context"
@@ -31,7 +31,7 @@ func TestStartClosesResourcesAfterModuleInitFailure(t *testing.T) {
 	app.RegisterModules(plainModule{initialized}, plainModule{failing}, plainModule{pending})
 
 	err := app.Start(context.Background())
-	if err == nil || !strings.Contains(err.Error(), `fw: initialize module "auth": broken wiring`) {
+	if err == nil || !strings.Contains(err.Error(), `orda: initialize module "auth": broken wiring`) {
 		t.Fatalf("Start() error = %v, want auth initialization error", err)
 	}
 	want := []string{
@@ -66,7 +66,7 @@ func TestStartClosesResourcesAfterModuleRegistrationFailure(t *testing.T) {
 	app.RegisterModules(plainModule{registered}, plainModule{failing}, plainModule{skipped})
 
 	err := app.Start(context.Background())
-	if err == nil || !strings.Contains(err.Error(), `fw: register module "auth": duplicate service`) {
+	if err == nil || !strings.Contains(err.Error(), `orda: register module "auth": duplicate service`) {
 		t.Fatalf("Start() error = %v, want auth registration error", err)
 	}
 

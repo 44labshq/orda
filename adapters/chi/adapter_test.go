@@ -10,24 +10,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charlesonunze/fw"
-	fwhttp "github.com/charlesonunze/fw/transport/http"
+	"github.com/44labshq/orda"
+	ordahttp "github.com/44labshq/orda/transport/http"
 	chi "github.com/go-chi/chi/v5"
 )
 
-var _ fwhttp.RouteChecker = (*Adapter)(nil)
+var _ ordahttp.RouteChecker = (*Adapter)(nil)
 
 type nativeModule struct {
 	routes func(chi.Router)
 }
 
-func (*nativeModule) Name() fw.ModuleName                  { return "users" }
-func (*nativeModule) Imports() []fw.ModuleName             { return nil }
-func (*nativeModule) Register(*fw.Deps) error              { return nil }
-func (*nativeModule) Init(context.Context, *fw.Deps) error { return nil }
-func (*nativeModule) Health(context.Context) error         { return nil }
-func (*nativeModule) Close() error                         { return nil }
-func (m *nativeModule) RegisterRoutes(r chi.Router)        { m.routes(r) }
+func (*nativeModule) Name() orda.ModuleName                  { return "users" }
+func (*nativeModule) Imports() []orda.ModuleName             { return nil }
+func (*nativeModule) Register(*orda.Deps) error              { return nil }
+func (*nativeModule) Init(context.Context, *orda.Deps) error { return nil }
+func (*nativeModule) Health(context.Context) error           { return nil }
+func (*nativeModule) Close() error                           { return nil }
+func (m *nativeModule) RegisterRoutes(r chi.Router)          { m.routes(r) }
 
 func TestRegisterNativeModules(t *testing.T) {
 	adapter := NewAdapter(chi.NewRouter())
@@ -41,7 +41,7 @@ func TestRegisterNativeModules(t *testing.T) {
 			})
 		})
 	}}
-	if err := adapter.RegisterModules([]fw.Module{module}); err != nil {
+	if err := adapter.RegisterModules([]orda.Module{module}); err != nil {
 		t.Fatal(err)
 	}
 	response := httptest.NewRecorder()
@@ -55,19 +55,19 @@ type foreignModule struct{ nativeModule }
 
 func (*foreignModule) RegisterRoutes(*http.ServeMux) {}
 
-type backgroundModule struct{ fw.Module }
+type backgroundModule struct{ orda.Module }
 
 func TestRegisterModulesRejectsMismatchBeforeMutatingRouter(t *testing.T) {
 	router := chi.NewRouter()
 	valid := &nativeModule{routes: func(chi.Router) { t.Fatal("registered before validation finished") }}
-	err := NewAdapter(router).RegisterModules([]fw.Module{valid, &foreignModule{}})
+	err := NewAdapter(router).RegisterModules([]orda.Module{valid, &foreignModule{}})
 	if err == nil || !strings.Contains(err.Error(), "users") || !strings.Contains(err.Error(), "chi.Router") {
 		t.Fatalf("RegisterModules() = %v, want named router mismatch", err)
 	}
 	if len(router.Routes()) != 0 {
 		t.Fatal("mismatch mutated routes")
 	}
-	if err := NewAdapter(router).RegisterModules([]fw.Module{&backgroundModule{}}); err != nil {
+	if err := NewAdapter(router).RegisterModules([]orda.Module{&backgroundModule{}}); err != nil {
 		t.Fatalf("background module: %v", err)
 	}
 }
@@ -200,25 +200,25 @@ func TestRouteParametersOutliveTheRequest(t *testing.T) {
 	}
 }
 
-func transportDeps(modules ...fw.Module) fw.TransportDeps {
-	return fw.TransportDeps{
+func transportDeps(modules ...orda.Module) orda.TransportDeps {
+	return orda.TransportDeps{
 		Modules: modules,
 		Logger:  slog.New(slog.DiscardHandler),
-		Health: func(context.Context) fw.HealthReport {
-			return fw.HealthReport{Healthy: true}
+		Health: func(context.Context) orda.HealthReport {
+			return orda.HealthReport{Healthy: true}
 		},
 	}
 }
 
 // The same message is expected from the gin adapter's tests.
 const healthRouteConflict = "http route GET /health/live conflicts with the liveness endpoint; " +
-	"move the route or set fwhttp.Config.Health.LivePath"
+	"move the route or set ordahttp.Config.Health.LivePath"
 
 func noContent(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 
 // runTransport runs a prepared transport until the test ends and returns its
 // base URL and a client whose connections close before the transport stops.
-func runTransport(t *testing.T, transport *fwhttp.Transport) (string, *http.Client) {
+func runTransport(t *testing.T, transport *ordahttp.Transport) (string, *http.Client) {
 	t.Helper()
 	runDone := make(chan error, 1)
 	go func() { runDone <- transport.Run(context.Background()) }()
@@ -267,7 +267,7 @@ func TestHasRouteMatchesPatternsExactly(t *testing.T) {
 // silently (audit probe F).
 func TestTransportRejectsModuleRouteAtHealthPath(t *testing.T) {
 	module := &nativeModule{routes: func(r chi.Router) { r.Get("/health/live", noContent) }}
-	transport := fwhttp.New(NewAdapter(chi.NewRouter()), fwhttp.Config{Addr: "127.0.0.1:0"})
+	transport := ordahttp.New(NewAdapter(chi.NewRouter()), ordahttp.Config{Addr: "127.0.0.1:0"})
 	err := transport.Prepare(context.Background(), transportDeps(module))
 	if err == nil || err.Error() != healthRouteConflict {
 		t.Fatalf("Prepare() error = %v, want %q", err, healthRouteConflict)
@@ -276,7 +276,7 @@ func TestTransportRejectsModuleRouteAtHealthPath(t *testing.T) {
 
 func TestTransportServesHealthBesideCatchAllRoute(t *testing.T) {
 	module := &nativeModule{routes: func(r chi.Router) { r.Get("/*", noContent) }}
-	transport := fwhttp.New(NewAdapter(chi.NewRouter()), fwhttp.Config{Addr: "127.0.0.1:0"})
+	transport := ordahttp.New(NewAdapter(chi.NewRouter()), ordahttp.Config{Addr: "127.0.0.1:0"})
 	if err := transport.Prepare(context.Background(), transportDeps(module)); err != nil {
 		t.Fatalf("Prepare() error = %v", err)
 	}

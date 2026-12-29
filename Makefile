@@ -2,7 +2,7 @@
 format: fix-format fix-imports
 
 # The repository's Go modules.
-MODULES := . transport/grpc cmd/fw adapters/chi adapters/gin
+MODULES := . transport/grpc cmd/orda adapters/chi adapters/gin
 
 ## Formats the code.
 fix-format:

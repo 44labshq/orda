@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Tags a release of every fw module at HEAD, all with one version, and
+# Tags a release of every orda module at HEAD, all with one version, and
 # prints the commands that push the tags. It doesn't push.
 #
 # Before a release, make the adapters and the gRPC transport require that
-# version of fw.
+# version of orda.
 #
 #   scripts/release.sh v1.0.0
 #   scripts/release.sh v1.0.0-rc.1
@@ -21,17 +21,17 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 export GOWORK=off # with a go.work file, go list -m names every module
-fw=$(go list -m)
+orda=$(go list -m)
 for module in adapters/chi adapters/gin transport/grpc; do
-	required=$(cd "$module" && go list -m -f '{{ .Version }}' "$fw")
+	required=$(cd "$module" && go list -m -f '{{ .Version }}' "$orda")
 	if [[ "$required" != "$version" ]]; then
-		echo "$module requires fw $required, not $version" >&2
+		echo "$module requires orda $required, not $version" >&2
 		exit 1
 	fi
 done
 
 module_tags=()
-for module in adapters/chi adapters/gin transport/grpc cmd/fw; do
+for module in adapters/chi adapters/gin transport/grpc cmd/orda; do
 	module_tags+=("$module/$version")
 done
 for tag in "${module_tags[@]}" "$version"; do

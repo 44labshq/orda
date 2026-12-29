@@ -1,4 +1,4 @@
-package fwhttp
+package ordahttp
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charlesonunze/fw"
+	"github.com/44labshq/orda"
 )
 
 type wrongRouterModule struct{ testModule }
@@ -47,14 +47,14 @@ func TestIncompatibleModuleFailsBeforeRegisteringRoutes(t *testing.T) {
 
 type conflictingModule struct{ testModule }
 
-func (*conflictingModule) Name() fw.ModuleName        { return "account" }
+func (*conflictingModule) Name() orda.ModuleName      { return "account" }
 func (*conflictingModule) RegisterRoutes(*testRouter) { panic("/users is already registered") }
 
 func TestPanicOfTheRouterNamesTheModule(t *testing.T) {
 	logs := &recordingLogger{}
-	app := fw.New(fw.Config{
+	app := orda.New(orda.Config{
 		Logger:     slog.New(logs),
-		Transports: []fw.Transport{New(newTestRouter(), Config{Addr: "127.0.0.1:0"})},
+		Transports: []orda.Transport{New(newTestRouter(), Config{Addr: "127.0.0.1:0"})},
 	})
 	if err := app.RegisterModules(&testModule{}, &conflictingModule{}); err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestPanicOfTheRouterNamesTheModule(t *testing.T) {
 }
 
 func TestRegisterModulesRejectsNil(t *testing.T) {
-	if err := RegisterModules([]fw.Module{nil}, newTestRouter()); err == nil {
+	if err := RegisterModules([]orda.Module{nil}, newTestRouter()); err == nil {
 		t.Fatal("accepted nil module")
 	}
 }

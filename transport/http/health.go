@@ -1,4 +1,4 @@
-package fwhttp
+package ordahttp
 
 import (
 	"cmp"
@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/charlesonunze/fw"
+	"github.com/44labshq/orda"
 )
 
 const (
@@ -84,7 +84,7 @@ func checkHealthRoutes(adapter Adapter, config HealthConfig) error {
 	for _, endpoint := range config.endpoints() {
 		for _, method := range routeMethods {
 			if checker.HasRoute(method, endpoint.path) {
-				return fmt.Errorf("http route %s %s conflicts with the %s endpoint; move the route or set fwhttp.Config.Health.%s",
+				return fmt.Errorf("http route %s %s conflicts with the %s endpoint; move the route or set ordahttp.Config.Health.%s",
 					method, endpoint.path, endpoint.name, endpoint.setting)
 			}
 		}
@@ -94,7 +94,7 @@ func checkHealthRoutes(adapter Adapter, config HealthConfig) error {
 
 // serveHealth answers the health endpoints and passes every other request to
 // next.
-func serveHealth(config HealthConfig, health func(context.Context) fw.HealthReport, next http.Handler) http.Handler {
+func serveHealth(config HealthConfig, health func(context.Context) orda.HealthReport, next http.Handler) http.Handler {
 	ready := readinessHandler(health, config.ShowDetails)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var endpoint http.HandlerFunc
@@ -132,7 +132,7 @@ type readinessResponse struct {
 	Services map[string]componentHealthStatus `json:"services,omitzero"`
 }
 
-func readinessHandler(health func(context.Context) fw.HealthReport, showDetails bool) http.HandlerFunc {
+func readinessHandler(health func(context.Context) orda.HealthReport, showDetails bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		report := health(r.Context())
 		response := readinessResponse{Status: "ok"}

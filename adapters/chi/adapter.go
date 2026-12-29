@@ -1,14 +1,14 @@
-// Package chi connects native Chi HTTP modules to fw's HTTP transport.
+// Package chi connects native Chi HTTP modules to orda's HTTP transport.
 //
 // Usage:
 //
-//	import fwchi "github.com/charlesonunze/fw/adapters/chi"
+//	import ordachi "github.com/44labshq/orda/adapters/chi"
 //
 //	r := chi.NewRouter()
-//	httpTransport := fwhttp.New(fwchi.NewAdapter(r), fwhttp.Config{
-//		Middleware: []fwhttp.Middleware{tracingMiddleware},
+//	httpTransport := ordahttp.New(ordachi.NewAdapter(r), ordahttp.Config{
+//		Middleware: []ordahttp.Middleware{tracingMiddleware},
 //	})
-//	app := fw.New(fw.Config{Transports: []fw.Transport{httpTransport}})
+//	app := orda.New(orda.Config{Transports: []orda.Transport{httpTransport}})
 //
 // Chi lets a route replace an earlier one with the same method and pattern, and
 // reports nothing, also when the two belong to different modules.
@@ -24,8 +24,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/charlesonunze/fw"
-	fwhttp "github.com/charlesonunze/fw/transport/http"
+	"github.com/44labshq/orda"
+	ordahttp "github.com/44labshq/orda/transport/http"
 	chi "github.com/go-chi/chi/v5"
 )
 
@@ -39,7 +39,7 @@ type Adapter struct {
 	router chi.Router
 }
 
-// NewAdapter connects router to an fw HTTP transport.
+// NewAdapter connects router to an orda HTTP transport.
 func NewAdapter(router chi.Router) *Adapter {
 	return &Adapter{router: router}
 }
@@ -78,11 +78,11 @@ func (a *Adapter) setPattern(r *http.Request, routeContext *chi.Context) {
 }
 
 // RegisterModules registers native Chi modules and rejects other HTTP modules.
-func (a *Adapter) RegisterModules(modules []fw.Module) error {
+func (a *Adapter) RegisterModules(modules []orda.Module) error {
 	if a == nil || a.router == nil {
 		return errors.New("chi adapter requires a router")
 	}
-	return fwhttp.RegisterModules[chi.Router](modules, a.router)
+	return ordahttp.RegisterModules[chi.Router](modules, a.router)
 }
 
 // HasRoute reports whether the router has a route for method with exactly
@@ -104,4 +104,4 @@ func (a *Adapter) HasRoute(method, pattern string) bool {
 // errRouteFound ends the route walk in HasRoute.
 var errRouteFound = errors.New("route found")
 
-var _ fwhttp.Adapter = (*Adapter)(nil)
+var _ ordahttp.Adapter = (*Adapter)(nil)

@@ -1,4 +1,4 @@
-package fwgrpc
+package ordagrpc
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"runtime/debug"
 	"slices"
 
-	"github.com/charlesonunze/fw"
+	"github.com/44labshq/orda"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -37,7 +37,7 @@ func serverOptions(transport string, logger *slog.Logger, callers []grpc.ServerO
 // uses it; add it to a Config.Server you build yourself, after the interceptors
 // that should see that error instead of the panic:
 //
-//	grpc.NewServer(grpc.ChainUnaryInterceptor(fwgrpc.UnaryRecovery(logger)))
+//	grpc.NewServer(grpc.ChainUnaryInterceptor(ordagrpc.UnaryRecovery(logger)))
 func UnaryRecovery(logger *slog.Logger) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (response any, err error) {
 		defer func() {
@@ -51,7 +51,7 @@ func UnaryRecovery(logger *slog.Logger) grpc.UnaryServerInterceptor {
 
 // StreamRecovery is UnaryRecovery for streaming RPCs:
 //
-//	grpc.NewServer(grpc.ChainStreamInterceptor(fwgrpc.StreamRecovery(logger)))
+//	grpc.NewServer(grpc.ChainStreamInterceptor(ordagrpc.StreamRecovery(logger)))
 func StreamRecovery(logger *slog.Logger) grpc.StreamServerInterceptor {
 	return func(server any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
 		defer func() {
@@ -68,7 +68,7 @@ func StreamRecovery(logger *slog.Logger) grpc.StreamServerInterceptor {
 // called from the deferred function that recovered the panic, so the stack
 // still includes the panicking frames.
 func recoveredPanic(logger *slog.Logger, method string, recovered any) error {
-	panicErr := &fw.PanicError{Value: recovered, Stack: debug.Stack()}
+	panicErr := &orda.PanicError{Value: recovered, Stack: debug.Stack()}
 	logger.Error("recovered panic",
 		"method", method,
 		"error", panicErr,

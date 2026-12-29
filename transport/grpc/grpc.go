@@ -1,10 +1,10 @@
-// Package fwgrpc serves the modules of an fw application over gRPC.
+// Package ordagrpc serves the modules of an orda application over gRPC.
 //
 // A [Transport] owns one gRPC server. It registers the services of every module
 // that is a [Module], and leaves other modules alone. It also serves gRPC's
 // standard health service, which reports whether the application is ready.
 // Only its Check and List methods are implemented, and not Watch.
-package fwgrpc
+package ordagrpc
 
 import (
 	"cmp"
@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/charlesonunze/fw"
+	"github.com/44labshq/orda"
 	"google.golang.org/grpc"
 )
 
@@ -94,7 +94,7 @@ func (t *Transport) Addr() net.Addr {
 
 // Prepare registers module services and application health, then binds the
 // listener before any application runner starts.
-func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
+func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -146,7 +146,7 @@ func (t *Transport) Prepare(ctx context.Context, deps fw.TransportDeps) error {
 
 // grpcModules returns the modules that expose gRPC services. It refuses a
 // RegisterGRPC with another signature, which nothing would call.
-func grpcModules(modules []fw.Module) ([]Module, error) {
+func grpcModules(modules []orda.Module) ([]Module, error) {
 	var found []Module
 	for _, module := range modules {
 		if grpcModule, ok := module.(Module); ok {
@@ -239,4 +239,4 @@ func closeListener(listener net.Listener) error {
 	return nil
 }
 
-var _ fw.Transport = (*Transport)(nil)
+var _ orda.Transport = (*Transport)(nil)

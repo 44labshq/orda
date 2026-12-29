@@ -1,4 +1,4 @@
-package fw
+package orda
 
 import (
 	"context"
@@ -710,7 +710,7 @@ func assertNoErrorLogs(t *testing.T, logger *logRecorder) {
 	t.Helper()
 	for _, entry := range logger.snapshot() {
 		if entry.level == "error" {
-			t.Errorf("terminal error logged by fw: %s %v", entry.msg, entry.attrs)
+			t.Errorf("terminal error logged by orda: %s %v", entry.msg, entry.attrs)
 		}
 	}
 }

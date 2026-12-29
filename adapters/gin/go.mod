@@ -1,13 +1,13 @@
-module github.com/charlesonunze/fw/adapters/gin
+module github.com/44labshq/orda/adapters/gin
 
 go 1.26.10
 
 toolchain go1.26.12
 
-replace github.com/charlesonunze/fw => ../../
+replace github.com/44labshq/orda => ../../
 
 require (
-	github.com/charlesonunze/fw v0.6.0
+	github.com/44labshq/orda v0.7.0
 	github.com/gin-gonic/gin v1.12.0
 )
 

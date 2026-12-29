@@ -43,7 +43,7 @@ jobs:
           - name: gRPC Transport
             directory: transport/grpc
           - name: CLI
-            directory: cmd/fw
+            directory: cmd/orda
           - name: Chi Adapter
             directory: adapters/chi
           - name: Gin Adapter
@@ -71,15 +71,15 @@ jobs:
         run: go build ./...
 
       - name: Build and smoke-test CLI
-        if: matrix.directory == 'cmd/fw'
-        working-directory: cmd/fw
+        if: matrix.directory == 'cmd/orda'
+        working-directory: cmd/orda
         run: |
-          go build -o "$RUNNER_TEMP/fw" .
-          "$RUNNER_TEMP/fw" --help
+          go build -o "$RUNNER_TEMP/orda" .
+          "$RUNNER_TEMP/orda" --help
 
       # The generator runs the protoc plugins from each project's go.mod.
       - name: Install protoc for generator tests
-        if: matrix.directory == 'cmd/fw'
+        if: matrix.directory == 'cmd/orda'
         run: |
           sudo apt-get update
           sudo apt-get install -y protobuf-compiler
@@ -100,24 +100,24 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: cmd/fw/go.mod
-          cache-dependency-path: cmd/fw/go.sum
+          go-version-file: cmd/orda/go.mod
+          cache-dependency-path: cmd/orda/go.sum
 
       - name: Generate a project
         run: |
-          (cd cmd/fw && go build -o "$RUNNER_TEMP/fw" .)
+          (cd cmd/orda && go build -o "$RUNNER_TEMP/orda" .)
           cd ..
-          "$RUNNER_TEMP/fw" new shop --module example.com/shop --local "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/orda" new shop --module example.com/shop --local "$GITHUB_WORKSPACE"
           cd shop
-          "$RUNNER_TEMP/fw" gen module user
+          "$RUNNER_TEMP/orda" gen module user
 
       # The project's go.mod points at this checkout, which is next to the
       # project here and in the build. Its folder has the repository's name.
       - name: Build its image
         run: |
           cd ../shop
-          awk -v dir="/$(basename "$GITHUB_WORKSPACE")" '/^RUN go mod download/ { print "COPY --from=fw . " dir } 1' Dockerfile |
-            docker build --build-context fw="$GITHUB_WORKSPACE" --tag shop --file - .
+          awk -v dir="/$(basename "$GITHUB_WORKSPACE")" '/^RUN go mod download/ { print "COPY --from=orda . " dir } 1' Dockerfile |
+            docker build --build-context orda="$GITHUB_WORKSPACE" --tag shop --file - .
 
       - name: Run it, call it and stop it
         run: |

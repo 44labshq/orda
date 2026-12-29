@@ -1,12 +1,12 @@
-// Package gin connects native Gin HTTP modules to fw's HTTP transport.
+// Package gin connects native Gin HTTP modules to orda's HTTP transport.
 package gin
 
 import (
 	"errors"
 	"net/http"
 
-	"github.com/charlesonunze/fw"
-	fwhttp "github.com/charlesonunze/fw/transport/http"
+	"github.com/44labshq/orda"
+	ordahttp "github.com/44labshq/orda/transport/http"
 	"github.com/gin-gonic/gin"
 )
 
@@ -20,7 +20,7 @@ type Adapter struct {
 	engine *gin.Engine
 }
 
-// NewAdapter connects engine to an fw HTTP transport.
+// NewAdapter connects engine to an orda HTTP transport.
 func NewAdapter(engine *gin.Engine) *Adapter {
 	return &Adapter{engine: engine}
 }
@@ -30,11 +30,11 @@ func (a *Adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // RegisterModules registers native Gin modules and rejects other HTTP modules.
-func (a *Adapter) RegisterModules(modules []fw.Module) error {
+func (a *Adapter) RegisterModules(modules []orda.Module) error {
 	if a == nil || a.engine == nil {
 		return errors.New("gin adapter requires an engine")
 	}
-	return fwhttp.RegisterModules[gin.IRouter](modules, a.engine)
+	return ordahttp.RegisterModules[gin.IRouter](modules, a.engine)
 }
 
 // HasRoute reports whether the engine has a route for method with exactly
@@ -52,4 +52,4 @@ func (a *Adapter) HasRoute(method, pattern string) bool {
 	return false
 }
 
-var _ fwhttp.Adapter = (*Adapter)(nil)
+var _ ordahttp.Adapter = (*Adapter)(nil)
