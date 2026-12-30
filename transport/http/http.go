@@ -33,6 +33,10 @@ const (
 	defaultIdleTimeout       = 2 * time.Minute
 	// defaultMaxBodyBytes matches gRPC's default maximum message size.
 	defaultMaxBodyBytes = 4 << 20
+
+	// cutOffDelay is how long a cancelled request has to end before Stop closes
+	// its connection.
+	cutOffDelay = time.Second
 )
 
 // Middleware wraps an HTTP handler.
@@ -42,14 +46,24 @@ type Middleware func(http.Handler) http.Handler
 //
 // A framework-created server allows 5 seconds to read request headers, 60
 // seconds to read a whole request and 2 minutes of idle keep-alive, and writes
-// net/http's own errors to the application logger. It sets no WriteTimeout,
-// which would cut streaming responses short. A handler that streams a long
+// net/http's own errors to the application logger. A handler that streams a long
 // request body can lift its read deadline with
 // http.NewResponseController(w).SetReadDeadline(time.Time{}).
 //
+// It sets no WriteTimeout, which would cut streaming responses short. So a
+// client that stops reading a long response keeps its handler waiting until the
+// application stops, unless the handler gives each write a deadline with
+// http.NewResponseController(w).SetWriteDeadline. Lift it again after the write:
+// it also ends a stream that has nothing to send when it passes.
+//
 // When Server is provided, the transport owns its lifecycle, sets its Addr and
 // Handler, and leaves all other settings unchanged. It serves HTTPS if
-// Server.TLSConfig has a certificate, and plain HTTP otherwise.
+// Server.TLSConfig has a certificate, and plain HTTP otherwise; setting TLS as
+// well is an error. Set the time limits above on it too: net/http has none of
+// its own, and then a client that never finishes its request keeps its
+// connection forever. If a load balancer in front keeps unused connections for
+// more than 2 minutes, set an even longer IdleTimeout: otherwise a request now
+// and then arrives on a connection that has just been closed.
 //
 // Whichever server is used, every request passes through panic recovery and
 // the MaxBodyBytes limit. A panicking handler is logged with its stack and
@@ -61,18 +75,24 @@ type Middleware func(http.Handler) http.Handler
 // it. An error reporter that catches panics itself belongs on the router.
 //
 // When the application stops, requests have half of its shutdown time to
-// finish. The transport then cancels the contexts of those that still run, so
-// that a stream can't keep the application from closing its database.
+// finish. The transport then cancels the contexts of those that still run, and
+// closes their connections a second later, so that neither a stream nor a slow
+// client can keep the application from closing its database.
 //
 // It can't wait for a handler that takes over its connection, as one for
 // WebSockets does. It only cancels the context of that request, once the others
 // are done. So the module has to close these connections in its own Stop, and
-// wait there for the handlers to return: the database is still open then.
+// wait there for the handlers to return: the database is still open then. Some
+// WebSocket libraries hang up when their context ends. To say goodbye first,
+// give them context.WithoutCancel(r.Context()).
 type Config struct {
 	Name       string
 	Addr       string
 	Server     *http.Server
 	Middleware []Middleware
+	// TLS makes the transport serve HTTPS, which includes HTTP/2. It needs a
+	// certificate, in Certificates or from GetCertificate.
+	TLS *tls.Config
 	// Health configures the liveness and readiness endpoints.
 	Health HealthConfig
 	// MaxBodyBytes limits request bodies. Zero means 4 MiB and a negative
@@ -80,6 +100,11 @@ type Config struct {
 	// gets 413 before any handler runs; reading past the limit fails with
 	// *http.MaxBytesError. The limit is for all routes: when one of them needs
 	// more, raise it here and wrap the others in http.MaxBytesHandler.
+	//
+	// Go puts uploaded files that don't fit in memory, 32 MB by default, in
+	// temporary files. The transport deletes them after the request, unless
+	// middleware on the router passed on a copy of it, as r.WithContext makes.
+	// Then the handler has to call r.MultipartForm.RemoveAll.
 	MaxBodyBytes int64
 }
 
@@ -93,6 +118,7 @@ type Transport struct {
 	listener net.Listener // nil until Prepare succeeds
 	server   *http.Server
 	cancel   func() // cancels the contexts of the server's requests
+	handlers atomic.Int64
 	running  bool
 	stopping atomic.Bool
 	stopOnce sync.Once
@@ -137,6 +163,14 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 	if deps.Logger == nil {
 		return errors.New("http transport requires a logger")
 	}
+	if t.config.TLS != nil {
+		if t.config.Server != nil {
+			return errors.New("http transport accepts Server or TLS, not both; set Server.TLSConfig instead")
+		}
+		if !hasCertificate(t.config.TLS) {
+			return errors.New("http transport requires a certificate in TLS")
+		}
+	}
 	health := t.config.Health.withDefaults()
 	if err := health.validate(); err != nil {
 		return err
@@ -147,10 +181,15 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 	if t.listener != nil {
 		return errors.New("http transport is already prepared")
 	}
+	if server := t.config.Server; server != nil {
+		if other, ok := server.Handler.(transportHandler); ok && !other.transport.stopping.Load() {
+			return errors.New("http transport requires a Server of its own: another transport already uses this one")
+		}
+	}
 
 	// Panics are recovered on both sides of the middleware: inside, so that it
 	// sees the 500, and outside, for its own.
-	handler := recoverPanics(t.Name(), deps.Logger, t.adapter)
+	handler := recoverPanics(t.Name(), deps.Logger, removeUploads(t.adapter))
 	for i, middleware := range slices.Backward(t.config.Middleware) {
 		if middleware == nil {
 			return fmt.Errorf("http middleware %d is nil", i)
@@ -163,6 +202,7 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 	handler = limitBody(cmp.Or(t.config.MaxBodyBytes, defaultMaxBodyBytes), handler)
 	handler = serveHealth(health, deps.Health, handler)
 	handler = recoverPanics(t.Name(), deps.Logger, handler)
+	handler = countHandlers(&t.handlers, handler)
 
 	addr := cmp.Or(t.config.Addr, defaultAddr)
 	listener, err := net.Listen("tcp", addr)
@@ -185,6 +225,7 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 	server := t.config.Server
 	if server == nil {
 		server = &http.Server{
+			TLSConfig:         t.config.TLS.Clone(), // Go 1.26 changes it
 			ReadHeaderTimeout: defaultReadHeaderTimeout,
 			ReadTimeout:       defaultReadTimeout,
 			IdleTimeout:       defaultIdleTimeout,
@@ -192,7 +233,7 @@ func (t *Transport) Prepare(ctx context.Context, deps orda.TransportDeps) error 
 		}
 	}
 	server.Addr = addr
-	server.Handler = handler
+	server.Handler = transportHandler{handler, t}
 
 	t.logger = deps.Logger
 	t.server = server
@@ -231,9 +272,10 @@ func (t *Transport) Run(context.Context) error {
 	return fmt.Errorf("http server: %w", err)
 }
 
-// Stop waits for the requests that are being served. It cancels the contexts of
-// those that still run halfway to ctx's deadline, and force-closes the server
-// when ctx ends. It is safe to call after Prepare even when Run never started.
+// Stop waits for the requests that are being served. Halfway to ctx's deadline,
+// it cancels the contexts of those that still run, and a second later it closes
+// their connections. It stops waiting for them when ctx ends. It is safe to call
+// after Prepare even when Run never started.
 func (t *Transport) Stop(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("http stop context is nil")
@@ -258,17 +300,30 @@ func (t *Transport) stop(ctx context.Context) error {
 		return closeListener(listener)
 	}
 
+	graceful := ctx
 	if deadline, ok := ctx.Deadline(); ok {
-		halfway := time.AfterFunc(time.Until(deadline)/2, func() {
+		half := time.Until(deadline) / 2
+		halfway := time.AfterFunc(half, func() {
 			logger.Warn("http connections are still open, cancelling their requests", "transport", t.Name())
 			cancelRequests()
 		})
 		defer halfway.Stop()
+		var cancel func()
+		graceful, cancel = context.WithTimeout(ctx, half+min(cutOffDelay, half/2))
+		defer cancel()
 	}
 	// Shutdown doesn't wait for a handler that took over its connection, such
 	// as a WebSocket's. This tells it to end.
 	defer cancelRequests()
-	if err := server.Shutdown(ctx); err != nil {
+	err := server.Shutdown(graceful)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		// A handler that reads from or writes to a slow client doesn't notice that
+		// its context has ended. It does notice a closed connection.
+		logger.Warn("http connections are still open, closing them", "transport", t.Name())
+		_ = server.Close()
+		err = waitForHandlers(ctx, &t.handlers)
+	}
+	if err != nil {
 		logger.Warn("http graceful shutdown failed, forcing close", "transport", t.Name(), "error", err)
 		err = fmt.Errorf("gracefully stop http server: %w", err)
 		if closeErr := server.Close(); closeErr != nil {

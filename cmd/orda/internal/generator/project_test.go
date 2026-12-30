@@ -1,14 +1,19 @@
 package generator
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestProjectMainTemplateSupportsRouters(t *testing.T) {
@@ -97,7 +102,7 @@ func TestNewProjectCompilesAndServesNativeRoutes(t *testing.T) {
 			if err := NewProject(&summary, project, "example.com/"+project, router, root); err != nil {
 				t.Fatalf("NewProject() error = %v", err)
 			}
-			if want := "  create cmd/main.go\n  create internal/modules/modules.go\n  create .air.toml\n"; !strings.Contains(summary.String(), want) {
+			if want := "  create cmd/main.go\n  create internal/modules/modules.go\n  create .air.toml\n"; !strings.Contains(filepath.ToSlash(summary.String()), want) {
 				t.Errorf("NewProject() doesn't print its files relative to the project:\n%s", summary.String())
 			}
 			if got := strings.Contains(summary.String(), "  go work use "+project+"\n  cd "+project+"\n"); got != inWorkspace {
@@ -143,7 +148,56 @@ func TestNewProjectCompilesAndServesNativeRoutes(t *testing.T) {
 					t.Errorf("generated %s project's module graph has %s", router, module)
 				}
 			}
+			assertRunsUntilInterrupted(t)
 		})
+	}
+}
+
+// assertRunsUntilInterrupted uses the app of the project in the current
+// directory as people do: it starts the app, calls it and presses Ctrl-C.
+func assertRunsUntilInterrupted(t *testing.T) {
+	t.Helper()
+	main := filepath.Join("cmd", "main.go")
+	source, err := os.ReadFile(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, main, strings.Replace(string(source), `Addr: ":8080"`, `Addr: "127.0.0.1:0"`, 1))
+	app := filepath.Join(t.TempDir(), "app.exe")
+	if err := runGo(".", "build", "-o", app, "./cmd"); err != nil {
+		t.Fatalf("build the app: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, app)
+	allowInterrupt(cmd)
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	for lines := bufio.NewScanner(output); lines.Scan(); {
+		logs.WriteString(lines.Text() + "\n")
+		var entry struct{ Addr string }
+		if _ = json.Unmarshal(lines.Bytes(), &entry); entry.Addr == "" {
+			continue
+		}
+		if response, err := http.Get("http://" + entry.Addr + "/health/ready"); err != nil {
+			t.Errorf("call the app: %v", err)
+		} else if response.Body.Close(); response.StatusCode != http.StatusOK {
+			t.Errorf("GET /health/ready = %s", response.Status)
+		}
+		if err := interrupt(cmd); err != nil {
+			t.Fatalf("interrupt the app: %v", err)
+		}
+	}
+	if err := cmd.Wait(); err != nil || !strings.Contains(logs.String(), "http server stopped gracefully") {
+		t.Errorf("the app didn't stop as it should: %v\n%s", err, logs.String())
 	}
 }
 
@@ -201,14 +255,13 @@ func TestRelativeReplacementPath(t *testing.T) {
 	root := t.TempDir()
 	project := filepath.Join(root, "apps", "todo")
 
-	tests := []struct {
-		name   string
-		target string
-		want   string
-	}{
+	tests := []struct{ name, target, want string }{
 		{name: "sibling", target: filepath.Join(root, "apps", "orda"), want: "../orda"},
 		{name: "child", target: filepath.Join(project, "local", "orda"), want: "./local/orda"},
 		{name: "same directory", target: project, want: "."},
+	}
+	if runtime.GOOS == "windows" {
+		tests = append(tests, struct{ name, target, want string }{"another drive", `Z:\src\orda`, "Z:/src/orda"})
 	}
 
 	for _, tt := range tests {
@@ -335,12 +388,18 @@ func assertPortableLocalReplacements(t *testing.T, projectDir, router, ordaPath 
 		t.Fatalf("ReadFile(go.mod) error = %v", err)
 	}
 	goMod := string(content)
+	absProjectDir, err := filepath.Abs(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows has no relative path between two drives.
+	sameDrive := filepath.VolumeName(absProjectDir) == filepath.VolumeName(ordaPath)
 
 	relOrdaPath, err := relativeReplacementPath(projectDir, ordaPath)
 	if err != nil {
 		t.Fatalf("relativeReplacementPath(orda) error = %v", err)
 	}
-	if filepath.IsAbs(filepath.FromSlash(relOrdaPath)) {
+	if sameDrive && filepath.IsAbs(filepath.FromSlash(relOrdaPath)) {
 		t.Fatalf("orda replacement path is absolute: %q", relOrdaPath)
 	}
 	wantOrda := "replace github.com/44labshq/orda => " + relOrdaPath
@@ -364,7 +423,7 @@ func assertPortableLocalReplacements(t *testing.T, projectDir, router, ordaPath 
 	if err != nil {
 		t.Fatalf("relativeReplacementPath(adapter) error = %v", err)
 	}
-	if filepath.IsAbs(filepath.FromSlash(relAdapterPath)) {
+	if sameDrive && filepath.IsAbs(filepath.FromSlash(relAdapterPath)) {
 		t.Fatalf("adapter replacement path is absolute: %q", relAdapterPath)
 	}
 	wantAdapter := "replace github.com/44labshq/orda/adapters/" + router + " => " + relAdapterPath

@@ -27,6 +27,46 @@ func fakeAir(t *testing.T) string {
 	return record
 }
 
+func TestDevReportsWhatGoesWrong(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeCLIFile(t, "go.mod", "module example.com/app\n")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	dev := func() (string, error) {
+		cmd := newRootCommand()
+		var output bytes.Buffer
+		cmd.SetIn(strings.NewReader("hello\n"))
+		cmd.SetOut(&output)
+		cmd.SetErr(&output)
+		cmd.SetArgs([]string{"dev"})
+		err := cmd.Execute()
+		return output.String(), err
+	}
+
+	output, err := dev()
+	if err == nil || err.Error() != "air not found in PATH" {
+		t.Errorf("orda dev without Air = %v", err)
+	}
+	if want := "go install " + airRelease; !strings.Contains(output, want) {
+		t.Errorf("orda dev printed %q, want %q", output, want)
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake air is a shell script")
+	}
+	script := "#!/bin/sh\nread line\necho \"$line\"\necho oops >&2\nexit 3\n"
+	if err := os.WriteFile(filepath.Join(bin, "air"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	output, err = dev()
+	if err == nil || err.Error() != "run Air: exit status 3" {
+		t.Errorf("orda dev with an Air that fails = %v", err)
+	}
+	if want := "hello\noops\n"; !strings.Contains(output, want) {
+		t.Errorf("orda dev printed %q, want Air's %q", output, want)
+	}
+}
+
 func TestDevPassesArgumentsAfterDashToTheApp(t *testing.T) {
 	record := fakeAir(t)
 	t.Chdir(t.TempDir())

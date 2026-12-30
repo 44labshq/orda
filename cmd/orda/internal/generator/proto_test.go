@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -275,6 +276,38 @@ func TestProtoTemplateUsesModulePath(t *testing.T) {
 	}
 }
 
+// On Windows, protoc doesn't find a path with an umlaut that it reads from its
+// command line. Go's cache and the temporary files are below the home folder.
+func TestGRPCModuleBelowAFolderWithAnUmlaut(t *testing.T) {
+	if err := checkProtoTools(); err != nil {
+		t.Skip(err)
+	}
+	cache, err := exec.Command("go", "env", "GOCACHE").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(t.TempDir(), "Jörg Müller")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "cache")
+	if err := os.Symlink(strings.TrimSpace(string(cache)), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Setenv("GOCACHE", link)
+	t.Setenv("TMPDIR", home)
+	t.Setenv("TMP", home) // the same on Windows
+
+	startProject(t)
+	addModule(t, "user", ModuleConfig{Transport: ModuleTransportGRPC})
+	if _, err := os.Stat(filepath.Join("internal", "modules", "user", "pb", "user_grpc.pb.go")); err != nil {
+		t.Error(err)
+	}
+	if left, err := filepath.Glob(".orda-*"); err != nil || len(left) > 0 {
+		t.Errorf("left in the project: %q, %v", left, err)
+	}
+}
+
 func TestNewProtoGeneratesPrefixedFiles(t *testing.T) {
 	if err := checkProtoTools(); err != nil {
 		t.Skip(err)
@@ -312,6 +345,9 @@ func TestProtocPluginsComeFromGoMod(t *testing.T) {
 		t.Skip("skipping go get in short mode")
 	}
 	t.Setenv("GOWORK", "off")
+	// The plugins run here, whatever the project is being built for.
+	t.Setenv("GOOS", "windows")
+	t.Setenv("GOARCH", "amd64")
 	t.Chdir(t.TempDir())
 	// A project that already builds with an older protobuf runtime.
 	writeFixture(t, "go.mod", "module example.com/app\n\ngo 1.26\n\nrequire google.golang.org/protobuf v1.36.11\n")
@@ -321,12 +357,12 @@ func TestProtocPluginsComeFromGoMod(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	flags, err := protocPluginFlags(&out)
+	dirs, err := protocPluginDirs(&out)
 	if err != nil {
-		t.Fatalf("protocPluginFlags() error = %v", err)
+		t.Fatalf("protocPluginDirs() error = %v", err)
 	}
 	if want := "  edit   go mod (tool protoc-gen-go, protoc-gen-go-grpc)\n"; out.String() != want {
-		t.Errorf("protocPluginFlags() printed %q, want %q", out.String(), want)
+		t.Errorf("protocPluginDirs() printed %q, want %q", out.String(), want)
 	}
 	content, err := os.ReadFile("go.mod")
 	if err != nil {
@@ -351,25 +387,22 @@ func TestProtocPluginsComeFromGoMod(t *testing.T) {
 	if got := versions["google.golang.org/grpc/cmd/protoc-gen-go-grpc"]; got != protocGenGoGRPCVersion {
 		t.Errorf("go.mod requires protoc-gen-go-grpc %s, want %s", got, protocGenGoGRPCVersion)
 	}
-	if len(flags) != 2 {
-		t.Fatalf("protocPluginFlags() = %q, want one flag per plugin", flags)
+	if len(dirs) != 2 {
+		t.Fatalf("protocPluginDirs() = %q, want one directory per plugin", dirs)
 	}
 	for i, name := range []string{"protoc-gen-go", "protoc-gen-go-grpc"} {
-		plugin, ok := strings.CutPrefix(flags[i], "--plugin="+name+"=")
-		if !ok {
-			t.Fatalf("flag %q doesn't name %s", flags[i], name)
-		}
-		if info, err := os.Stat(plugin); err != nil || info.Mode()&0o111 == 0 {
-			t.Errorf("%s at %s isn't an executable file: %v", name, plugin, err)
+		plugin := filepath.Join(dirs[i], name)
+		if output, err := exec.Command(plugin, "--version").CombinedOutput(); err != nil {
+			t.Errorf("%s --version: %v\n%s", plugin, err, output)
 		}
 	}
 
 	// The second run finds the tools and adds nothing.
 	out.Reset()
-	if _, err := protocPluginFlags(&out); err != nil {
-		t.Fatalf("protocPluginFlags() again: %v", err)
+	if _, err := protocPluginDirs(&out); err != nil {
+		t.Fatalf("protocPluginDirs() again: %v", err)
 	}
 	if out.Len() > 0 {
-		t.Errorf("protocPluginFlags() again printed %q, want nothing", out.String())
+		t.Errorf("protocPluginDirs() again printed %q, want nothing", out.String())
 	}
 }

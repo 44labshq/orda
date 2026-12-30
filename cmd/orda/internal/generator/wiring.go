@@ -61,7 +61,11 @@ func readModulesFile() (*projectFile, error) {
 	}
 	file := &projectFile{path: modulesFile, mode: info.Mode()}
 	if file.mode.IsRegular() {
-		if file.content, err = os.ReadFile(modulesFile); err != nil {
+		err := waitForFile(func() (err error) {
+			file.content, err = os.ReadFile(modulesFile)
+			return err
+		})
+		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", modulesFile, err)
 		}
 	}
@@ -129,9 +133,9 @@ func lockModulesFile() (unlock func(), err error) {
 	for range 200 {
 		err := writeFileExclusive(lock, nil, 0o600)
 		if err == nil {
-			return func() { os.Remove(lock) }, nil
+			return func() { _ = waitForFile(func() error { return os.Remove(lock) }) }, nil
 		}
-		if !errors.Is(err, os.ErrExist) {
+		if !errors.Is(err, os.ErrExist) && !inUse(err) {
 			return nil, err
 		}
 		time.Sleep(10 * time.Millisecond)

@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -173,11 +174,14 @@ func goPackagePath(content []byte) string {
 // staging directory first, and orda checks every path it wrote before copying
 // any of them into the project.
 func runProtoc(w io.Writer, modPath string, protoFiles []string) (err error) {
-	plugins, err := protocPluginFlags(w)
+	plugins, err := protocPluginDirs(w)
 	if err != nil {
 		return err
 	}
-	stage, err := os.MkdirTemp("", "orda-protoc-*")
+	// On Windows, protoc doesn't find a path such as C:\Users\Jörg that it reads
+	// from its command line. So the staging directory has a relative path, and
+	// the plugins are in PATH.
+	stage, err := os.MkdirTemp(".", ".orda-protoc-*")
 	if err != nil {
 		return fmt.Errorf("create protobuf staging directory: %w", err)
 	}
@@ -188,13 +192,13 @@ func runProtoc(w io.Writer, modPath string, protoFiles []string) (err error) {
 	}()
 
 	// protoc names input files relative to the include path.
-	args := append(plugins,
-		"--go_out="+stage,
-		"--go_opt=module="+modPath,
-		"--go-grpc_out="+stage,
-		"--go-grpc_opt=module="+modPath,
+	args := []string{
+		"--go_out=" + stage,
+		"--go_opt=module=" + modPath,
+		"--go-grpc_out=" + stage,
+		"--go-grpc_opt=module=" + modPath,
 		"-I", "proto",
-	)
+	}
 	for _, file := range protoFiles {
 		relative, err := filepath.Rel("proto", file)
 		if err != nil {
@@ -203,6 +207,8 @@ func runProtoc(w io.Writer, modPath string, protoFiles []string) (err error) {
 		args = append(args, filepath.ToSlash(relative))
 	}
 	cmd := exec.Command("protoc", args...)
+	searched := append(plugins, os.Getenv("PATH"))
+	cmd.Env = append(cmd.Environ(), "PATH="+strings.Join(searched, string(filepath.ListSeparator)))
 	cmd.Stdout = w
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -264,13 +270,13 @@ const (
 	protocGenGoGRPCVersion = "v1.6.1"
 )
 
-// protocPluginFlags returns protoc's --plugin flags for protoc-gen-go and
+// protocPluginDirs returns the directories of protoc-gen-go and
 // protoc-gen-go-grpc, built by go tool at the versions in the go.mod of the
 // project in the current directory. A project that lacks them gets them as
 // tool directives first: protoc-gen-go at the version of the protobuf
 // runtime the project already uses, so the code it generates matches that
 // runtime, and protoc-gen-go-grpc at the release orda is tested with.
-func protocPluginFlags(w io.Writer) ([]string, error) {
+func protocPluginDirs(w io.Writer) ([]string, error) {
 	file, err := readGoMod("go.mod")
 	if err != nil {
 		return nil, err
@@ -292,19 +298,22 @@ func protocPluginFlags(w io.Writer) ([]string, error) {
 			return nil, fmt.Errorf("add the protoc plugins to go.mod: %w", err)
 		}
 	}
-	var flags []string
+	var dirs []string
 	for _, tool := range []string{protocGenGo, protocGenGoGRPC} {
 		name := path.Base(tool)
 		cmd := exec.Command("go", "tool", "-n", name)
+		// protoc runs them here, also when GOOS and GOARCH ask for a build for
+		// another platform.
+		cmd.Env = append(cmd.Environ(), "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		output, err := cmd.Output()
 		if err != nil {
 			return nil, fmt.Errorf("build %s with go tool: %w: %s", name, err, strings.TrimSpace(stderr.String()))
 		}
-		flags = append(flags, "--plugin="+name+"="+strings.TrimSpace(string(output)))
+		dirs = append(dirs, filepath.Dir(strings.TrimSpace(string(output))))
 	}
-	return flags, nil
+	return dirs, nil
 }
 
 // protocPluginVersion returns the version a project starts with for a protoc

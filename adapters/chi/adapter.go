@@ -59,8 +59,12 @@ func (a *Adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// can still read the URL parameters.
 	routeContext := chi.NewRouteContext()
 	routeContext.Routes = a.router
-	defer a.setPattern(r, routeContext)
-	a.router.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, routeContext)))
+	request := r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, routeContext))
+	defer func() {
+		a.setPattern(r, routeContext)
+		r.MultipartForm = request.MultipartForm // the transport deletes its temporary files
+	}()
+	a.router.ServeHTTP(w, request)
 }
 
 // setPattern stores the template of the matched route in r.

@@ -51,6 +51,10 @@ type Module interface {
 // occurs, and must join all work it owns before returning. Returning before
 // cancellation stops the whole application. Release shared resources in Close,
 // not Run, so dependents can finish using them during shutdown.
+//
+// Requests are still being served when ctx is cancelled. A module that collects
+// what they bring, for example to save it once a second, has to save the rest in
+// Stop, which orda calls after the last request.
 type Runner interface {
 	Run(ctx context.Context) error
 }

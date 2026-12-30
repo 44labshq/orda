@@ -79,6 +79,15 @@ func TestOrderModulesRejectsInvalidGraphs(t *testing.T) {
 			want: "module dependency cycle: auth -> user -> auth",
 		},
 		{
+			name: "cycle beside other imports",
+			modules: []Module{
+				&fakeModule{name: "auth", imports: []ModuleName{"log", "user"}},
+				&fakeModule{name: "log"},
+				&fakeModule{name: "user", imports: []ModuleName{"log", "auth"}},
+			},
+			want: "module dependency cycle: auth -> user -> auth",
+		},
+		{
 			name: "finalizer",
 			modules: []Module{struct {
 				Module

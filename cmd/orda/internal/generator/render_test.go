@@ -52,7 +52,7 @@ func TestNewModuleRejectsNamesThatBreakGeneratedCode(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			err := NewModule(io.Discard, tt.name, "example.com/app", ModuleConfig{Router: routerChi})
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
+			if err == nil || !strings.Contains(filepath.ToSlash(err.Error()), tt.want) {
 				t.Fatalf("NewModule(%q) error = %v, want %q", tt.name, err, tt.want)
 			}
 			assertNothingWritten(t)
@@ -83,7 +83,7 @@ func TestNewServiceRejectsNamesThatBreakGeneratedCode(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			err := NewService(io.Discard, tt.name, "example.com/app")
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
+			if err == nil || !strings.Contains(filepath.ToSlash(err.Error()), tt.want) {
 				t.Fatalf("NewService(%q) error = %v, want %q", tt.name, err, tt.want)
 			}
 			assertNothingWritten(t)

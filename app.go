@@ -46,6 +46,10 @@ type Config struct {
 	// of it, the HTTP and gRPC transports cancel the requests that still run.
 	// After all of it, orda stops waiting for a hook that hasn't returned, and
 	// Start returns ErrShutdownIncomplete.
+	//
+	// Whatever runs the application should wait longer than that before it kills
+	// it. By default, Docker waits 10 seconds, and Kubernetes 30, which include
+	// the preStop hook.
 	ShutdownTimeout time.Duration
 	// FinalizationTimeout caps the shared Finalizer phase. Zero defaults to five
 	// seconds. When finalizers exist, up to half the remaining shutdown budget

@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/44labshq/orda"
 )
@@ -51,8 +53,12 @@ func recoverPanics(transport string, logger *slog.Logger, next http.Handler) htt
 }
 
 // isUpgrade reports whether r asks to switch protocols, as a WebSocket
-// handshake does.
+// handshake does. Some clients offer HTTP/2 that way with every request, which
+// net/http ignores.
 func isUpgrade(r *http.Request) bool {
+	if strings.EqualFold(r.Header.Get("Upgrade"), "h2c") {
+		return false
+	}
 	for _, value := range r.Header.Values("Connection") {
 		for token := range strings.SplitSeq(value, ",") {
 			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
@@ -78,6 +84,20 @@ func limitBody(limit int64, next http.Handler) http.Handler {
 			return
 		}
 		limited.ServeHTTP(w, r)
+	})
+}
+
+// removeUploads deletes the temporary files of a multipart form once next has
+// returned. net/http deletes only those of the request it created, and limitBody
+// passes on a copy, as most middleware does.
+func removeUploads(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -110,6 +130,40 @@ func cancellableRequests(server *http.Server) func() {
 		return ctx
 	}
 	return func() { cancel(errStopping) }
+}
+
+// transportHandler is the handler of a Server that transport uses. A second
+// transport would replace it, and with it the first one's middleware.
+type transportHandler struct {
+	http.Handler
+	transport *Transport
+}
+
+// countHandlers counts the requests that next is handling in running. It leaves
+// out upgrade requests, because their handlers may take over the connection, and
+// then Stop doesn't wait for them.
+func countHandlers(running *atomic.Int64, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isUpgrade(r) {
+			running.Add(1)
+			defer running.Add(-1)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// waitForHandlers returns once no handler is running, or when ctx ends.
+func waitForHandlers(ctx context.Context, running *atomic.Int64) error {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for running.Load() > 0 {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // newErrorLog routes net/http's own error messages, such as failed accepts

@@ -400,6 +400,47 @@ replace github.com/44labshq/orda => `+root+"\n")
 	}
 }
 
+// TestStandInKeepsValuesAndImportNames copies constants that get their value
+// from their place in a group, where a wrong copy can still compile, and a
+// package that isn't named like the end of its path.
+func TestStandInKeepsValuesAndImportNames(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFixture(t, filepath.Join("internal", "modules", "ledger", "ledger.go"), `package ledger
+
+import "gopkg.in/yaml.v3"
+
+type Size int
+
+const (
+	Small Size = 10 * (iota + 1)
+	Large Size = 10 * (iota + 1)
+)
+
+type Shape string
+
+const (
+	Round Shape = "round"
+	Circle
+)
+
+type Service interface{ Get(yaml.Node) (Size, Shape) }
+`)
+	standIn, err := newStandIn("ledger", "http", allowEveryImport)
+	if err != nil {
+		t.Fatalf("newStandIn() error = %v", err)
+	}
+	contract := string(standIn.files[0].content)
+	for _, want := range []string{
+		"yaml \"gopkg.in/yaml.v3\"\n",
+		"const (\n\tSmall Size = 10 * (iota + 1)\n\tLarge Size = 10 * (iota + 1)\n)\n",
+		"const (\n\tRound Shape = \"round\"\n\tCircle\n)\n",
+	} {
+		if !strings.Contains(contract, want) {
+			t.Errorf("the contract misses %q:\n%s", want, contract)
+		}
+	}
+}
+
 func TestNewStandInRejectsWhatItCantCopy(t *testing.T) {
 	for _, tt := range []struct{ name, source, want string }{
 		{"no service", "package ledger\n\ntype Entry struct{}\n", "it has no Service interface"},

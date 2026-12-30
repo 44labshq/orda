@@ -34,7 +34,9 @@ func writeDockerFiles(w io.Writer, dir, port string) error {
 
 // dockerfileTmpl builds a static binary and runs it as the non-root user of
 // a distroless image, which has no shell, so the image has no HEALTHCHECK:
-// orchestrators probe /health/live and /health/ready instead.
+// orchestrators probe /health/live and /health/ready instead. The user is a
+// number, because Kubernetes refuses a name when it has to make sure that a
+// container doesn't run as root.
 var dockerfileTmpl = `# syntax=docker/dockerfile:1
 
 FROM golang:{{ .GoRelease }}-alpine AS build
@@ -46,7 +48,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/app ./cmd
 
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/app /app
-USER nonroot:nonroot
+USER 65532:65532
 EXPOSE {{ .Port }}
 ENTRYPOINT ["/app"]
 `

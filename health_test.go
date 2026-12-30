@@ -138,14 +138,15 @@ func TestHealthChecksRunConcurrently(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			return ctx.Err()
 		}})
-		for name, delay := range map[string]time.Duration{"postgres": 500 * time.Millisecond, "redis": 400 * time.Millisecond} {
-			service := &fakeService{name: name, health: func(ctx context.Context) error {
+		slowCheck := func(name string, delay time.Duration) *fakeService {
+			return &fakeService{name: name, health: func(ctx context.Context) error {
 				checked.Add(1)
 				time.Sleep(delay)
 				return ctx.Err()
 			}}
-			registerService(t, app, service)
 		}
+		registerService(t, app, slowCheck("postgres", 500*time.Millisecond))
+		registerService(t, app, slowCheck("redis", 400*time.Millisecond), OptionalReadiness())
 		markRunning(app)
 
 		start := time.Now()
@@ -363,6 +364,7 @@ func TestHealthOptionalTimeoutLogsOnlyTransitions(t *testing.T) {
 		markRunning(app)
 		for range 2 {
 			app.evaluateHealth(t.Context())
+			settleHealth(app)
 		}
 		entries := logger.snapshot()
 		if len(entries) != 1 {
@@ -370,7 +372,6 @@ func TestHealthOptionalTimeoutLogsOnlyTransitions(t *testing.T) {
 		}
 		assertHealthLog(t, entries, 0, "warn", "service became unhealthy", context.DeadlineExceeded.Error())
 
-		settleHealth(app)
 		service.health = nil
 		for range 2 {
 			if report := app.evaluateHealth(t.Context()); !report.Healthy || report.Degraded {

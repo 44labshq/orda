@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,7 +41,7 @@ func TestNewModuleAddsItselfToTheModulesFile(t *testing.T) {
 		if err := NewModule(&output, name, "example.com/app", ModuleConfig{Router: routerChi}); err != nil {
 			t.Fatalf("NewModule(%q) error = %v", name, err)
 		}
-		if !strings.Contains(output.String(), "  update internal/modules/modules.go\n") {
+		if !strings.Contains(filepath.ToSlash(output.String()), "  update internal/modules/modules.go\n") {
 			t.Errorf("NewModule(%q) output doesn't report the update:\n%s", name, output.String())
 		}
 		if strings.Contains(output.String(), "import") {
@@ -78,7 +79,7 @@ func All() []orda.Module {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 		t.Errorf("modules.go permissions = %o, want 600", info.Mode().Perm())
 	}
 }
@@ -334,7 +335,7 @@ func TestNewModuleExplainsAModulesFileItCantUpdate(t *testing.T) {
 		`  import "example.com/app/internal/modules/user"`,
 		"  user.New(),",
 	} {
-		if !strings.Contains(output.String(), want) {
+		if !strings.Contains(filepath.ToSlash(output.String()), want) {
 			t.Errorf("output is missing %q:\n%s", want, output.String())
 		}
 	}
@@ -394,7 +395,7 @@ func TestModuleNamesAreCheckedAgainstTheModulesFile(t *testing.T) {
 	for _, name := range []string{"orda", "os"} {
 		err := NewModule(io.Discard, name, "example.com/app", ModuleConfig{Router: routerChi})
 		want := "internal/modules/modules.go already uses the name " + name
-		if err == nil || !strings.Contains(err.Error(), want) {
+		if err == nil || !strings.Contains(filepath.ToSlash(err.Error()), want) {
 			t.Errorf("NewModule(%q) error = %v, want %q", name, err, want)
 		}
 	}

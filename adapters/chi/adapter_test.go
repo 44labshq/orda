@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/44labshq/orda"
 	ordahttp "github.com/44labshq/orda/transport/http"
 	chi "github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 var _ ordahttp.RouteChecker = (*Adapter)(nil)
@@ -185,6 +187,37 @@ func TestServeHTTPPreservesPatternWhenNoChiRouteMatches(t *testing.T) {
 	}
 }
 
+// The transport's middleware may be a Chi router of its own.
+func TestServeHTTPInsideAnotherChiRouter(t *testing.T) {
+	inner := chi.NewRouter()
+	inner.Get("/users/{id}", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, chi.URLParam(r, "id")) })
+	var pattern string
+	outer := chi.NewRouter()
+	outer.Mount("/api", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		NewAdapter(inner).ServeHTTP(w, r)
+		pattern = r.Pattern
+	}))
+
+	response := httptest.NewRecorder()
+	outer.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/users/7", nil))
+	if response.Body.String() != "7" || pattern != "/api/users/{id}" {
+		t.Fatalf("answer = %q with pattern %q, want 7 with /api/users/{id}", response.Body, pattern)
+	}
+}
+
+// Chi's own GetHead asks the route context for the router.
+func TestMiddlewareCanLookUpRoutes(t *testing.T) {
+	router := chi.NewRouter()
+	router.Use(middleware.GetHead)
+	router.Get("/users", func(http.ResponseWriter, *http.Request) {})
+
+	response := httptest.NewRecorder()
+	NewAdapter(router).ServeHTTP(response, httptest.NewRequest(http.MethodHead, "/users", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("HEAD /users = %d, want the answer of the GET route", response.Code)
+	}
+}
+
 func TestRouteParametersOutliveTheRequest(t *testing.T) {
 	router := chi.NewRouter()
 	var requests []*http.Request
@@ -291,5 +324,24 @@ func TestTransportServesHealthBesideCatchAllRoute(t *testing.T) {
 		if response.StatusCode != want {
 			t.Errorf("GET %s = %d, want %d", path, response.StatusCode, want)
 		}
+	}
+}
+
+// The transport deletes the temporary files of the form that it finds in its
+// own request, and Chi's handlers get a copy.
+func TestServeHTTPHandsBackTheFormOfAnUpload(t *testing.T) {
+	router := chi.NewRouter()
+	var parsed *multipart.Form
+	router.Post("/upload", func(_ http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 10); err != nil {
+			t.Errorf("ParseMultipartForm() error = %v", err)
+		}
+		parsed = r.MultipartForm
+	})
+	request := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader("--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nb\r\n--x--\r\n"))
+	request.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	NewAdapter(router).ServeHTTP(httptest.NewRecorder(), request)
+	if parsed == nil || request.MultipartForm != parsed {
+		t.Errorf("the request has form %p, want the handler's, %p", request.MultipartForm, parsed)
 	}
 }

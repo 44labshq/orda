@@ -51,8 +51,9 @@ func testDeps(modules ...orda.Module) orda.TransportDeps {
 
 func TestPrepareUsesDefaultsAndRegistersGRPCModules(t *testing.T) {
 	module := &testModule{}
+	withoutGRPC := struct{ orda.Module }{&testModule{}}
 	transport := New(Config{Addr: "127.0.0.1:0"})
-	if err := transport.Prepare(context.Background(), testDeps(module)); err != nil {
+	if err := transport.Prepare(context.Background(), testDeps(withoutGRPC, module)); err != nil {
 		t.Fatalf("Prepare() error = %v", err)
 	}
 	t.Cleanup(func() { _ = transport.Stop(context.Background()) })
@@ -73,11 +74,17 @@ type incompatibleModule struct{ orda.Module }
 func (incompatibleModule) RegisterGRPC(grpc.ServiceRegistrar) {}
 
 func TestPrepareRefusesAnotherRegisterGRPCSignature(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	listener.Close()
 	compatible := &testModule{}
 	server := grpc.NewServer()
-	transport := New(Config{Addr: "127.0.0.1:0", Server: server})
+	transport := New(Config{Addr: addr, Server: server})
 
-	err := transport.Prepare(t.Context(), testDeps(compatible, incompatibleModule{&testModule{}}))
+	err = transport.Prepare(t.Context(), testDeps(compatible, incompatibleModule{&testModule{}}))
 	if err == nil || !strings.Contains(err.Error(), `module "user": incompatible RegisterGRPC signature`) ||
 		!strings.Contains(err.Error(), "expected RegisterGRPC(*grpc.Server)") {
 		t.Fatalf("Prepare() error = %v, want one that names the module and the right signature", err)
@@ -85,6 +92,10 @@ func TestPrepareRefusesAnotherRegisterGRPCSignature(t *testing.T) {
 	if compatible.registrations != 0 || len(server.GetServiceInfo()) != 0 {
 		t.Error("services were registered before the signatures were checked")
 	}
+	if listener, err = net.Listen("tcp", addr); err != nil {
+		t.Fatalf("Prepare() failed and kept the port: %v", err)
+	}
+	listener.Close()
 }
 
 func TestAddrReportsBoundAddress(t *testing.T) {
@@ -319,6 +330,37 @@ func TestTransportRejectsInvalidLifecycleCalls(t *testing.T) {
 	deps.Health = nil
 	if err := transport.Prepare(context.Background(), deps); err == nil || !strings.Contains(err.Error(), "health evaluator") {
 		t.Fatalf("Prepare() error = %v, want health evaluator error", err)
+	}
+
+	transport = New(Config{Addr: "127.0.0.1:0"})
+	if err := transport.Prepare(t.Context(), testDeps()); err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	if err := transport.Prepare(t.Context(), testDeps()); err == nil || !strings.Contains(err.Error(), "already prepared") {
+		t.Errorf("second Prepare() error = %v", err)
+	}
+	if err := transport.Stop(t.Context()); err != nil {
+		t.Errorf("Stop() error = %v", err)
+	}
+}
+
+// brokenListener can't accept connections any more.
+type brokenListener struct{ net.Listener }
+
+func (brokenListener) Accept() (net.Conn, error) { return nil, errors.New("broken") }
+
+func TestRunReturnsTheServersError(t *testing.T) {
+	transport := New(Config{Addr: "127.0.0.1:0"})
+	if err := transport.Prepare(t.Context(), testDeps()); err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	transport.listener = brokenListener{transport.listener}
+
+	if err := transport.Run(t.Context()); err == nil || err.Error() != "grpc server: broken" {
+		t.Errorf("Run() error = %v, want the server's", err)
+	}
+	if err := transport.Stop(t.Context()); err != nil {
+		t.Errorf("Stop() error = %v", err)
 	}
 }
 
