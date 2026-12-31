@@ -7,7 +7,7 @@ toolchain go1.26.12
 replace github.com/44labshq/orda => ../../
 
 require (
-	github.com/44labshq/orda v0.7.0
+	github.com/44labshq/orda v0.8.0
 	github.com/gin-gonic/gin v1.13.0
 )
 
