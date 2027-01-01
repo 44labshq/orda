@@ -1,0 +1,48 @@
+name: Look at Windows (temporary)
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Old and new test, machine ${{ matrix.machine }} (temporary)
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6, 7, 8]
+    defaults:
+      run:
+        shell: bash
+        working-directory: cmd/orda
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cmd/orda/go.mod
+          cache: false
+
+      - name: Run both three times
+        run: |
+          file=internal/generator/module_safety_test.go
+          try() {
+            for i in 1 2 3; do
+              if go test -count=1 -run '^TestGeneratedModuleSafety$/^(chi|gin|none)$' ./internal/generator > "$1$i.txt" 2>&1; then
+                echo "RESULT $1 passes"
+              else
+                echo "RESULT $1 fails, with $(grep -c 'exception dispatched below goroutine stack bottom' "$1$i.txt") crashes"
+                failed=$1
+              fi
+            done
+          }
+          echo "RESULT processor: $(powershell -NoProfile -Command '(Get-CimInstance Win32_Processor | Select-Object -First 1).Name')"
+          try new
+          new=$failed
+          git fetch --quiet --depth 1 origin main
+          git show "FETCH_HEAD:cmd/orda/$file" > "$file"
+          grep -c growStack "$file" || echo "RESULT now with the old test"
+          try old
+          test -z "$new"
