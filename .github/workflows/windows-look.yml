@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3, 4, 5, 6, 7, 8]
+        machine: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     defaults:
       run:
         shell: bash
@@ -25,8 +25,14 @@ jobs:
           go-version-file: cmd/orda/go.mod
           cache: false
 
-      - name: Run both three times
+      - name: Look for the bug
         run: |
+          echo "RESULT processor: $(powershell -NoProfile -Command '(Get-CimInstance Win32_Processor | Select-Object -First 1).Name')"
+          go run ../../.github/windows/main.go
+
+      - name: Run both three times where it is
+        run: |
+          test -f affected || exit 0
           file=internal/generator/module_safety_test.go
           try() {
             for i in 1 2 3; do
@@ -38,7 +44,6 @@ jobs:
               fi
             done
           }
-          echo "RESULT processor: $(powershell -NoProfile -Command '(Get-CimInstance Win32_Processor | Select-Object -First 1).Name')"
           try new
           new=$failed
           git fetch --quiet --depth 1 origin main
