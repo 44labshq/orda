@@ -132,11 +132,21 @@ func TestMemoryRepositoryConcurrentOwnership(t *testing.T) {
 func TestModuleWithoutItsService(t *testing.T) {
 	module := &Module{}
 	if err := module.Close(); err != nil { t.Errorf("Close after a failed Register: %v", err) }
+	growStack(0)
 	defer func() {
 		// orda reports a check that panics as failed.
 		if recover() == nil { t.Error("Health says that a module without its service is ready") }
 	}()
 	_ = module.Health(t.Context())
+}
+
+// growStack gives the goroutine a larger stack. With a small one, a nil pointer
+// ends the whole program on some Windows machines: golang/go#81238.
+//
+//go:noinline
+func growStack(i int) byte {
+	var room [64 << 10]byte
+	return room[i]
 }
 
 type resultRepository struct {
